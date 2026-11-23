@@ -3,10 +3,14 @@
 const {
   makeJob,
   piecesOf,
+  displayProjection,
+  tagColorFor,
+  hexToRgba,
   replaceSegment,
   drop,
   approve,
   applyDiffToUnderlines,
+  spanAtCaret,
   makeQueueItem,
   mergeWindowJobs,
   pageFromInput,
@@ -120,6 +124,130 @@ const job6 = makeJob({
 });
 kept = applyDiffToUnderlines(job6.text, "oneX twoOhOhOh three", job6.underlines);
 check("untouched span kept+shifted, altered one dropped", kept.length, 1);
+
+// --- overlapping tags: display projection and priority -------------------
+const colorConfig = [
+  { tag: "a", color: "#111111" },
+  { tag: "b", color: "#222222" },
+  { tag: "c", color: "#333333" },
+];
+const priorityConfig = [
+  { tag: "high", color: "#010101" },
+  { tag: "low", color: "#020202" },
+];
+
+const overlapJob = makeJob({
+  text: "one two",
+  underlines: [
+    { left_pos: 0, right_pos: 3, type: "b" },
+    { left_pos: 0, right_pos: 3, type: "a" },
+    { left_pos: 4, right_pos: 7, type: "c" },
+  ],
+});
+const projection = displayProjection(overlapJob, colorConfig);
+check("projection keeps text slices unique", projection.map((p) => p.text).join(""), overlapJob.text);
+check("projection picks config priority for identical span", projection[0].background.type, "a");
+check("projection stacks remaining identical tags", projection[0].underlines.map((u) => u.type), ["b"]);
+check("projection uses configured colors",
+  [projection[0].background.color, projection[0].underlines[0].color], ["#111111", "#222222"]);
+check("projection keeps full underline list", overlapJob.underlines.length, 3);
+check("piecesOf remains overlap-safe", piecesOf(overlapJob).map((p) => p.text).join(""), overlapJob.text);
+check("piecesOf selects a covering span", piecesOf(overlapJob)[0].span, 0);
+
+const partialOverlap = makeJob({
+  text: "abcdef",
+  underlines: [
+    { left_pos: 0, right_pos: 4, type: "low" },
+    { left_pos: 2, right_pos: 6, type: "high" },
+  ],
+});
+const partialProjection = displayProjection(partialOverlap, priorityConfig);
+check("partial overlap background switches by priority",
+  [partialProjection[0].background.type, partialProjection[1].background.type, partialProjection[2].background.type],
+  ["low", "high", "high"]);
+check("partial overlap underlines lower-priority tag",
+  partialProjection[1].underlines.map((u) => u.type), ["low"]);
+
+const nestedOverlap = makeJob({
+  text: "abcdef",
+  underlines: [
+    { left_pos: 0, right_pos: 2, type: "high" },
+    { left_pos: 0, right_pos: 4, type: "low" },
+  ],
+});
+const nestedProjection = displayProjection(nestedOverlap, priorityConfig);
+check("non-identical overlap prefers the longest span",
+  [nestedProjection[0].background.type, nestedProjection[1].background.type], ["low", "low"]);
+check("non-identical overlap keeps shorter tag as underline",
+  nestedProjection[0].underlines.map((u) => u.type), ["high"]);
+check("spanAtCaret still prefers config priority over longest",
+  spanAtCaret(nestedOverlap, 1, priorityConfig),
+  nestedOverlap.underlines.findIndex((u) => u.type === "high"));
+
+check("tagColorFor matches case-insensitively", tagColorFor("A", colorConfig), "#111111");
+check("hexToRgba converts configured color", hexToRgba("#112233", 0.18), "rgba(17, 34, 51, 0.18)");
+
+// --- identical-span edits ------------------------------------------------
+const identicalJob = makeJob({
+  text: "abc def",
+  underlines: [
+    { left_pos: 0, right_pos: 3, type: "a" },
+    { left_pos: 0, right_pos: 3, type: "b" },
+    { left_pos: 4, right_pos: 7, type: "c" },
+  ],
+});
+let identicalKept = applyDiffToUnderlines("abc def", "def", identicalJob.underlines);
+check("touching identical span drops whole group", identicalKept.map((u) => u.type), ["c"]);
+check("untouched tag shifts after identical group dropped",
+  [identicalKept[0].left_pos, identicalKept[0].right_pos], [0, 3]);
+
+const identicalShiftJob = makeJob({
+  text: "abc def",
+  underlines: [
+    { left_pos: 0, right_pos: 3, type: "a" },
+    { left_pos: 0, right_pos: 3, type: "b" },
+    { left_pos: 4, right_pos: 7, type: "c" },
+  ],
+});
+const identicalShifted = applyDiffToUnderlines("abc def", "X abc def", identicalShiftJob.underlines);
+check("untouched identical spans shift together",
+  identicalShifted.map((u) => [u.left_pos, u.right_pos]), [[2, 5], [2, 5], [6, 9]]);
+
+const fanJob = makeJob({
+  text: "abc def",
+  underlines: [
+    { left_pos: 0, right_pos: 3, type: "a" },
+    { left_pos: 0, right_pos: 3, type: "b" },
+    { left_pos: 4, right_pos: 7, type: "c" },
+  ],
+});
+replaceSegment(fanJob, 0, "longer");
+check("replaceSegment fans out identical spans",
+  fanJob.underlines.slice(0, 2).map((u) => [u.left_pos, u.right_pos]), [[0, 6], [0, 6]]);
+check("replaceSegment shifts tags after old right",
+  [fanJob.underlines[2].left_pos, fanJob.underlines[2].right_pos], [7, 10]);
+check("replaceSegment updates text", fanJob.text, "longer def");
+
+const caretJob = makeJob({
+  text: "abcdef",
+  underlines: [
+    { left_pos: 0, right_pos: 6, type: "low" },
+    { left_pos: 0, right_pos: 6, type: "high" },
+  ],
+});
+check("spanAtCaret chooses configured priority", spanAtCaret(caretJob, 2, priorityConfig),
+  caretJob.underlines.findIndex((u) => u.type === "high"));
+
+const longestJob = makeJob({
+  text: "abcdef",
+  underlines: [
+    { left_pos: 0, right_pos: 3, type: "short" },
+    { left_pos: 0, right_pos: 6, type: "long" },
+  ],
+});
+check("spanAtCaret falls back to longest span", spanAtCaret(longestJob, 2, []),
+  longestJob.underlines.findIndex((u) => u.type === "long"));
+check("spanAtCaret returns null outside tags", spanAtCaret(caretJob, 99, priorityConfig), null);
 
 // --- undo mechanism: snapshot before edit, pop on Ctrl+Z ------------------
 // This is exactly what index.html does on every edit and every Ctrl+Z.

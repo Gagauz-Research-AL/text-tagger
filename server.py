@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 import threading
 import time
 import urllib.parse
@@ -33,20 +34,33 @@ TAG_RULES_FILE = Path(os.environ.get(
     "TAG_RULES_FILE",
     str(Path(__file__).parent / "tag_rules.json"),
 ))
+TAG_COLOR_CONFIG_FILE = Path(os.environ.get(
+    "TAG_COLOR_CONFIG_FILE",
+    str(Path(__file__).parent / "tag_color_config.json"),
+))
 
 DEFAULT_DROP_TAGS = {
-    "hyphenated",
-    "hyphenated-candidate",
-    "candidate",
-    "unknown",
+    "hyphenised",
+    "hyphenated-multi-variant",
+    "dehyphenised-auto",
     "romanism",
-    "known-auto-match_exact_case",
-    "known-auto-match_lower_case",
-    "known-word-bank_exact_case",
-    "known-word-bank_lower_case",
-    "left",
-    "right",
+    "hyphenised-reduplication",
 }
+
+DEFAULT_TAG_COLORS = [
+    {"tag": "romanism", "color": "#dc3545"},
+    {"tag": "hyphenised", "color": "#f0ad4e"},
+    {"tag": "hyphenated-multi-variant", "color": "#6f42c1"},
+    {"tag": "hyphenised-reduplication", "color": "#20c997"},
+    {"tag": "proper-name", "color": "#28a745"},
+    {"tag": "proper-term", "color": "#007bff"},
+    {"tag": "url", "color": "#fd7e14"},
+    {"tag": "email", "color": "#e83e8c"},
+    {"tag": "phone", "color": "#6610f2"},
+    {"tag": "dehyphenised-auto", "color": "#17a2b8"},
+]
+
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
 def load_drop_tags(path):
@@ -64,8 +78,38 @@ def load_drop_tags(path):
     return {value.lower() for value in DEFAULT_DROP_TAGS}
 
 
+def load_tag_colors(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        if isinstance(raw, dict):
+            raw = raw.get("tag_colors")
+        if not isinstance(raw, list) or not raw:
+            raise ValueError("tag_colors must be a non-empty list")
+        colors = []
+        for entry in raw:
+            if not isinstance(entry, dict):
+                raise ValueError("tag color entries must be objects")
+            tag = entry.get("tag")
+            color = entry.get("color")
+            if not isinstance(tag, str) or not tag.strip():
+                raise ValueError("tag color entry requires a non-empty tag")
+            if not isinstance(color, str) or not _HEX_COLOR_RE.match(color):
+                raise ValueError(f"invalid color for tag {tag!r}")
+            colors.append({"tag": tag.strip(), "color": color})
+        return colors
+    except FileNotFoundError:
+        logger.warning("Tag color config not found: %s; using defaults", path)
+    except Exception as e:
+        logger.warning("Invalid tag color config %s: %s; using defaults", path, e)
+    return [dict(entry) for entry in DEFAULT_TAG_COLORS]
+
+
 DROP_TAGS = load_drop_tags(TAG_RULES_FILE)
 logger.info("Tag drop rules: %s", ", ".join(sorted(DROP_TAGS)))
+
+TAG_COLORS = load_tag_colors(TAG_COLOR_CONFIG_FILE)
+logger.info("Tag colors: %s", ", ".join(f"{entry['tag']}={entry['color']}" for entry in TAG_COLORS))
 
 
 def _positive_int_env(name, default):
@@ -244,6 +288,7 @@ class Handler(BaseHTTPRequestHandler):
                 "page_size": PAGE_SIZE,
                 "preload_pages": PRELOAD_PAGES,
                 "window_size": WINDOW_SIZE,
+                "tag_colors": TAG_COLORS,
             })
         elif path == "/api/tag-types":
             self._json(200, {"tag_types": repo.get_approved_tag_types()})
@@ -544,7 +589,7 @@ def main():
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1", help="bind address")
-    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--port", type=int, default=8080)
     args = parser.parse_args()
     server = ThreadingHTTPServer((args.host, args.port), Handler)
 

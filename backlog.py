@@ -83,15 +83,8 @@ def task_tags(task):
             "original": text[left:right],
         })
 
-    tags.sort(key=lambda tag: tag["left_pos"])
-    non_overlapping = []
-    last_right = 0
-    for tag in tags:
-        if tag["left_pos"] < last_right:
-            continue
-        non_overlapping.append(tag)
-        last_right = tag["right_pos"]
-    return non_overlapping
+    tags.sort(key=lambda tag: (tag["left_pos"], tag["right_pos"], tag["type"]))
+    return tags
 
 
 def task_tag_count(task):

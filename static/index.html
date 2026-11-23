@@ -702,18 +702,19 @@
   }
   #text-display span.tag {
     padding-bottom: 2px;
-    border-bottom: 1.5px solid;
+    border-bottom: 0;
     border-radius: 3px;
+    background: var(--tag-bg, transparent);
+    box-shadow: var(--tag-lines, none);
     cursor: pointer;
-    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    transition: background 0.15s ease, color 0.15s ease, filter 0.15s ease, box-shadow 0.15s ease;
   }
   #text-display span.tag:hover {
-    background: rgba(255, 255, 255, 0.55);
-    box-shadow: 0 4px 14px -8px rgba(33, 33, 33, 0.4);
+    filter: brightness(0.97) saturate(1.05);
   }
-  .seg-grammatical { border-color: var(--warn); }
-  .seg-spelling { border-color: var(--bad); }
-  .seg-other { border-color: var(--accent); }
+  .seg-grammatical { --tag-fallback: var(--warn); }
+  .seg-spelling { --tag-fallback: var(--bad); }
+  .seg-other { --tag-fallback: var(--accent); }
   #text-display span.tag.selected {
     padding: 1px 7px 3px;
     border-bottom-color: transparent;
@@ -1530,7 +1531,7 @@ createApp({
     requestingBatch: false, polling: false, pollTimer: null, pollInterval: 5000,
     selectionHandler: null, visibilityHandler: null,
     selectionRange: null, newTagType: "", customTagType: "",
-    approvedTagTypes: [],
+    approvedTagTypes: [], tagColors: [],
     history: [], future: [],
   }),
   computed: {
@@ -1625,24 +1626,47 @@ createApp({
     formatScore(score) {
       return formatProbability(score);
     },
+    colorOf(type) {
+      const wanted = String(type || "").toLowerCase();
+      const entry = (this.tagColors || []).find(
+        (c) => c && typeof c.tag === "string" && c.tag.toLowerCase() === wanted
+      );
+      const color = entry && entry.color;
+      if (/^#[0-9a-fA-F]{6}$/.test(String(color || ""))) return color;
+      const kind = typePrefix(type);
+      if (kind === "spelling") return "#b17370";
+      if (kind === "grammatical") return "#9b7b4d";
+      return "#54779b";
+    },
     renderDisplay() {
       const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-      let html = "";
-      let pos = 0;
+      const display = this.displayEl();
+      if (!display) return;
       if (!this.job) {
-        this.displayEl().innerHTML = "";
+        display.innerHTML = "";
         return;
       }
-      this.job.underlines.forEach((u, i) => {
-        if (u.left_pos > pos) html += esc(this.job.text.slice(pos, u.left_pos));
-        const cls = ["tag", "seg-" + typePrefix(u.type)];
-        if (i === this.sel) cls.push("selected");
-        html += '<span class="' + cls.join(" ") + '" data-i="' + i + '">' +
-                esc(this.job.text.slice(u.left_pos, u.right_pos)) + "</span>";
-        pos = u.right_pos;
+      let html = "";
+      displayProjection(this.job, this.tagColors).forEach((piece) => {
+        if (piece.span === null) {
+          html += esc(piece.text);
+          return;
+        }
+        const bgType = piece.background ? piece.background.type : "";
+        const cls = ["tag", "seg-" + typePrefix(bgType)];
+        if (piece.span === this.sel) cls.push("selected");
+        const style = [];
+        const bg = hexToRgba(this.colorOf(bgType), 0.18);
+        if (bg) style.push("--tag-bg:" + bg);
+        const lines = (piece.underlines || []).map((u, i) =>
+          "inset 0 -" + (i + 1) + "px 0 0 " + this.colorOf(u.type)
+        );
+        if (lines.length) style.push("--tag-lines:" + lines.join(", "));
+        html += '<span class="' + cls.join(" ") + '" data-i="' + piece.span + '"' +
+                (style.length ? ' style="' + style.join(";") + '"' : "") + ">" +
+                esc(piece.text) + "</span>";
       });
-      html += esc(this.job.text.slice(pos));
-      this.displayEl().innerHTML = html;
+      display.innerHTML = html;
     },
     styleSelected() {
       this.displayEl().querySelectorAll(".tag").forEach((n) =>
@@ -1713,12 +1737,7 @@ createApp({
     },
     spanAtCaret(off) {
       if (off === null || !this.job) return null;
-      const spans = this.job.underlines;
-      for (let i = 0; i < spans.length; i++) {
-        const u = spans[i];
-        if (off >= u.left_pos && off <= u.right_pos + 1) return i;
-      }
-      return null;
+      return spanAtCaret(this.job, off, this.tagColors);
     },
     syncSelectionWithCaret() {
       const idx = this.spanAtCaret(this.caretOffset());
@@ -1861,24 +1880,12 @@ createApp({
       this.updateJobFromDOM();
     },
     refreshTags(oldList) {
-      const map = new Map(this.job.underlines.map((u, j) => [u, j]));
-      const nodes = [...this.displayEl().querySelectorAll(".tag")];
-      if (nodes.length !== oldList.length || !nodes.every((n) => oldList[+n.dataset.i])) {
-        this.renderDisplay();
-        return;
+      const selected = this.sel !== null ? oldList[this.sel] : null;
+      if (selected) {
+        const idx = this.job.underlines.indexOf(selected);
+        this.sel = idx === -1 ? null : idx;
       }
-      nodes.forEach((node) => {
-        const old = oldList[+node.dataset.i];
-        if (map.has(old)) node.dataset.i = map.get(old);
-        else {
-          node.replaceWith(document.createTextNode(node.textContent));
-          if (this.sel !== null && oldList[this.sel] === old) this.sel = null;
-        }
-      });
-      if (this.sel !== null && oldList[this.sel] && map.has(oldList[this.sel])) {
-        this.sel = map.get(oldList[this.sel]);
-      }
-      this.styleSelected();
+      this.renderDisplay();
     },
     cycle(step) {
       const c = this.current && this.current.candidates.length;
@@ -1962,11 +1969,6 @@ createApp({
       while (left < right && /\s/.test(text[left])) left++;
       while (right > left && /\s/.test(text[right - 1])) right--;
       if (right <= left) return;
-      if (this.job.underlines.some((u) => left < u.right_pos && right > u.left_pos)) {
-        this.toast = "selection overlaps an existing tag";
-        setTimeout(() => (this.toast = ""), 3000);
-        return;
-      }
 
       this.pushHistory(left);
       const tag = {
@@ -1977,7 +1979,11 @@ createApp({
         original: text.slice(left, right),
       };
       this.job.underlines.push(tag);
-      this.job.underlines.sort((a, b) => a.left_pos - b.left_pos);
+      this.job.underlines.sort((a, b) =>
+        a.left_pos - b.left_pos ||
+        a.right_pos - b.right_pos ||
+        String(a.type).localeCompare(String(b.type))
+      );
       this.sel = this.job.underlines.indexOf(tag);
       this.cand = 0;
       this.retypeText = "";
@@ -2398,6 +2404,9 @@ createApp({
         }
         if (Number.isInteger(config.window_size) && config.window_size > 0) {
           this.windowSize = config.window_size;
+        }
+        if (Array.isArray(config.tag_colors)) {
+          this.tagColors = config.tag_colors;
         }
         await this.loadTagTypes();
         await this.loadInitial();

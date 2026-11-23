@@ -1,3 +1,3 @@
-#_ docker build -t text-tagger . && docker run -d -p 8000:8000 text-tagger
+#_ docker build -t text-tagger . && docker run -d -p 8080:8080 text-tagger
 docker container rm text-tagger-container 
-docker build -t text-tagger . && docker run -p 8000:8000 --name text-tagger-container text-tagger
+docker build -t text-tagger . && docker run -p 8080:8080 --name text-tagger-container text-tagger

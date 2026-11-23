@@ -8,7 +8,7 @@ services:
       - ranker_projects:/workspace/ranker_projects
     environment:
       - LABEL_STUDIO_API_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ0b2tlbl90eXBlIjoicmVmcmVzaCIsImV4cCI6NDEwMjQ0NDgwMCwiaWF0IjoxNzkzOTg3NTYzLCJqdGkiOiIxZmJkNDAyZmJkZGZjZjBkYTBlMjk4NmIxMjExMWFiMCIsInVzZXJfaWQiOiIxIn0.H5vbwglb0vLtXoRWdSO2KWE3UGQr6MOHn32ulmRRR1A
-      - LABEL_STUDIO_URL=http://text-tagger:8000
+      - LABEL_STUDIO_URL=http://text-tagger:8080
       - RANKER_PROJECTS_DIR=/workspace/ranker_projects
       - RANKER_PORT=9090
     healthcheck:
@@ -32,7 +32,7 @@ services:
     image: gagauz-text-tagger:local
     container_name: text-tagger
     ports:
-      - "8000:8000"
+      - "8080:8080"
     volumes:
       - text_tagger_data:/data
     environment:
@@ -48,7 +48,7 @@ services:
         - CMD
         - curl
         - -fsS
-        - http://127.0.0.1:8000/api/ui-config
+        - http://127.0.0.1:8080/api/ui-config
       interval: 10s
       timeout: 5s
       retries: 12

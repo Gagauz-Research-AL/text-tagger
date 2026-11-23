@@ -10,12 +10,12 @@ Run the proxy and ranking service together:
 docker compose up --build
 ```
 
-Open <http://localhost:8000>. The first run builds the proxy image, pulls the ranker image, creates persistent volumes, and wires the two services together internally.
+Open <http://localhost:8080>. The first run builds the proxy image, pulls the ranker image, creates persistent volumes, and wires the two services together internally.
 
 For local development:
 
 ```bash
-BACKLOG_FILE=./backlog.json python3 server.py --host 127.0.0.1 --port 8000
+BACKLOG_FILE=./backlog.json python3 server.py --host 127.0.0.1 --port 8080
 ```
 
 Tests:
@@ -98,7 +98,7 @@ Rules and invariants:
 - The UI label “Rejected” maps to stored status `skipped`.
 - Tags are explicit metadata in `data.tags`; they are never inferred from prediction score.
 - Tag offsets use `left_pos` inclusive and `right_pos` exclusive character offsets.
-- Invalid, out-of-range, and overlapping tags are ignored during normalization.
+- Invalid and out-of-range tags are ignored during normalization; overlapping tags are preserved.
 - New batches are appended in arrival order. Prediction score is displayed but does not reorder the backlog.
 - Writes use a lock and atomic file replacement.
 
@@ -110,23 +110,26 @@ Rules and invariants:
 | `PAGE_SIZE` | `5` | UI rows per page |
 | `PRELOAD_PAGES` | `2` | Pages held in the client window |
 | `TAG_RULES_FILE` | `tag_rules.json` next to `server.py` | Tag filtering config |
+| `TAG_COLOR_CONFIG_FILE` | `tag_color_config.json` next to `server.py` | Ordered tag color and priority config |
 | `RANKER_SERVER_URL` | `http://host.docker.internal:9090` | Upstream base URL; Compose sets `http://ranker-server:9090` |
 
 `WINDOW_SIZE = PAGE_SIZE * PRELOAD_PAGES`.
 
 `tag_rules.json` contains `drop_on_send`, a list of case-insensitive tag type names. Matching tags are removed only from the upstream webhook payload. Proxy storage and UI retain them.
 
-The server binds to `127.0.0.1:8000` by default when run directly. The Docker image binds to `0.0.0.0:8000`.
+`tag_color_config.json` is an ordered list of `{"tag": "...", "color": "#rrggbb"}` entries. Order is display priority: the first matching tag on a word supplies the translucent background, and the rest stack as 1px underlines in that order. The server exposes the list as `tag_colors` from `/api/ui-config` and falls back to the built-in v2 palette when the file is missing or invalid.
+
+The server binds to `127.0.0.1:8080` by default when run directly. The Docker image binds to `0.0.0.0:8080`.
 
 ### Docker Compose
 
 `docker-compose.yml` starts both services on the `gagauz-net` bridge network:
 
-- `text-tagger` — built from this repository, exposed on host port `8000`
+- `text-tagger` — built from this repository, exposed on host port `8080`
 - `ranker-server` — published `0.4-Alpha` image, internal port `9090`
 - Named volumes: `text_tagger_data` for the backlog, `ranker_projects` for upstream project state
 
-The ranker reaches the proxy internally at `http://text-tagger:8000`, and the proxy reaches the ranker at `http://ranker-server:9090`. Only the UI port is published to the host. The ranker image is not exposed publicly.
+The ranker reaches the proxy internally at `http://text-tagger:8080`, and the proxy reaches the ranker at `http://ranker-server:9090`. Only the UI port is published to the host. The ranker image is not exposed publicly.
 
 Reset both services and their stored data with:
 
@@ -139,7 +142,7 @@ docker compose down -v
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/` | Vue UI |
-| `GET` | `/api/ui-config` | `page_size`, `preload_pages`, `window_size` |
+| `GET` | `/api/ui-config` | `page_size`, `preload_pages`, `window_size`, `tag_colors` |
 | `GET` | `/api/jobs?offset=&limit=` | Window of job summaries |
 | `GET` | `/api/jobs?limit=0` | Metadata only: totals, pending position, latest ID |
 | `GET` | `/api/job/<id>` | Full job text and explicit tags |

@@ -77,6 +77,48 @@ class ServerEndpointsTest(unittest.TestCase):
         self.assertEqual(body["preload_pages"], server.PRELOAD_PAGES)
         self.assertEqual(body["window_size"], server.PAGE_SIZE * server.PRELOAD_PAGES)
 
+    def test_ui_config_endpoint_exposes_ordered_tag_colors(self):
+        status, body = self.request("GET", "/api/ui-config")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body["tag_colors"], server.TAG_COLORS)
+        self.assertEqual(
+            [entry["tag"] for entry in body["tag_colors"]],
+            [
+                "romanism",
+                "hyphenised",
+                "hyphenated-multi-variant",
+                "hyphenised-reduplication",
+                "proper-name",
+                "proper-term",
+                "url",
+                "email",
+                "phone",
+                "dehyphenised-auto",
+            ],
+        )
+        self.assertEqual(body["tag_colors"][0], {"tag": "romanism", "color": "#dc3545"})
+
+    def test_load_tag_colors_reads_ordered_list(self):
+        path = Path(self.tmp.name) / "tag_color_config.json"
+        expected = [
+            {"tag": "first", "color": "#112233"},
+            {"tag": "second", "color": "#AABBCC"},
+        ]
+        path.write_text(json.dumps(expected), encoding="utf-8")
+
+        self.assertEqual(server.load_tag_colors(path), expected)
+
+    def test_load_tag_colors_falls_back_on_missing_or_invalid_file(self):
+        missing = Path(self.tmp.name) / "missing.json"
+        with self.assertLogs("proxy", level="WARNING"):
+            self.assertEqual(server.load_tag_colors(missing), server.DEFAULT_TAG_COLORS)
+
+        invalid = Path(self.tmp.name) / "invalid.json"
+        invalid.write_text(json.dumps([{"tag": "bad", "color": "red"}]), encoding="utf-8")
+        with self.assertLogs("proxy", level="WARNING"):
+            self.assertEqual(server.load_tag_colors(invalid), server.DEFAULT_TAG_COLORS)
+
     def test_positive_int_env_accepts_overrides_and_rejects_invalid_values(self):
         with patch.dict(os.environ, {"PAGE_SIZE": "7"}):
             self.assertEqual(server._positive_int_env("PAGE_SIZE", 5), 7)
@@ -358,9 +400,21 @@ class ServerEndpointsTest(unittest.TestCase):
 
     def test_load_drop_tags_reads_config_and_lowercases(self):
         path = Path(self.tmp.name) / "tag_rules.json"
-        path.write_text(json.dumps({"drop_on_send": ["Hyphenated", "romanism"]}), encoding="utf-8")
+        path.write_text(json.dumps({"drop_on_send": ["Hyphenised", "romanism"]}), encoding="utf-8")
 
-        self.assertEqual(server.load_drop_tags(path), {"hyphenated", "romanism"})
+        self.assertEqual(server.load_drop_tags(path), {"hyphenised", "romanism"})
+
+    def test_default_drop_tags_use_v2_names_only(self):
+        self.assertEqual(
+            server.DEFAULT_DROP_TAGS,
+            {
+                "hyphenised",
+                "hyphenated-multi-variant",
+                "dehyphenised-auto",
+                "romanism",
+                "hyphenised-reduplication",
+            },
+        )
 
     def test_tag_types_endpoint_returns_approved_types_only(self):
         tagged = make_task(text="Hello world", sentence_index=1)
@@ -384,10 +438,10 @@ class ServerEndpointsTest(unittest.TestCase):
             return 200, {"result": "ok"}
 
         tags = [
-            {"left_pos": 0, "right_pos": 5, "type": "hyphenated"},
+            {"left_pos": 0, "right_pos": 5, "type": "hyphenised"},
             {"left_pos": 6, "right_pos": 11, "type": "spelling"},
         ]
-        with patch.object(server, "DROP_TAGS", {"hyphenated"}):
+        with patch.object(server, "DROP_TAGS", {"hyphenised"}):
             with patch.object(server, "proxy_request", side_effect=fake_proxy):
                 status, _ = self.request("POST", "/api/result", {
                     "id": 1, "text": "Hello world", "tags": tags,
@@ -469,6 +523,37 @@ class ServerEndpointsTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(captured["payload"]["annotation"]["tags"][0]["type"], "manual")
         self.assertEqual(server.repo.get_job(1)["data"]["tags"][0]["type"], "manual")
+
+    def test_result_preserves_overlapping_tags_in_storage_and_webhook(self):
+        self.request("POST", "/api/projects/1/import", [make_task(text="Hello world")])
+        captured = {}
+
+        def fake_proxy(path, method="GET", data=None):
+            captured["payload"] = data
+            return 200, {"result": "ok"}
+
+        tags = [
+            {"left_pos": 0, "right_pos": 5, "type": "spelling"},
+            {"left_pos": 0, "right_pos": 5, "type": "phrasing"},
+            {"left_pos": 3, "right_pos": 8, "type": "spelling"},
+        ]
+        with patch.object(server, "proxy_request", side_effect=fake_proxy):
+            status, _ = self.request("POST", "/api/result", {
+                "id": 1, "text": "Hello world", "tags": tags,
+            })
+
+        self.assertEqual(status, 200)
+        expected = [(0, 5, "phrasing"), (0, 5, "spelling"), (3, 8, "spelling")]
+        self.assertEqual(
+            [(t["left_pos"], t["right_pos"], t["type"])
+             for t in captured["payload"]["annotation"]["tags"]],
+            expected,
+        )
+        self.assertEqual(
+            [(t["left_pos"], t["right_pos"], t["type"])
+             for t in server.repo.get_job(1)["data"]["tags"]],
+            expected,
+        )
 
     def test_result_webhook_echoes_original_metadata(self):
         self.request("POST", "/api/projects/1/import", [make_task(text="Original text")])

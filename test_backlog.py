@@ -178,20 +178,54 @@ class BacklogRepositoryTest(unittest.TestCase):
         self.assertEqual(tags[1]["candidates"], ["earth", "planet"])
         self.assertEqual(task_tag_count(stored), 2)
 
-    def test_invalid_and_overlapping_tags_are_ignored(self):
+    def test_invalid_tags_are_ignored_and_overlaps_are_preserved(self):
         task = make_task(text="Hello world", tags=[
-            {"left_pos": 0, "right_pos": 5},
-            {"left_pos": 3, "right_pos": 8},
+            {"left_pos": 0, "right_pos": 5, "type": "b"},
+            {"left_pos": 3, "right_pos": 8, "type": "a"},
             {"left_pos": -1, "right_pos": 2},
             {"left_pos": 0, "right_pos": 99},
-            {"left_pos": "6", "right_pos": "11", "candidates": ["earth", 1]},
+            {"left_pos": "6", "right_pos": "11", "candidates": ["earth", 1], "type": "c"},
         ])
         self.repo.add_tasks([task])
 
         tags = task_tags(self.repo.get_job(1))
 
-        self.assertEqual([(tag["left_pos"], tag["right_pos"]) for tag in tags], [(0, 5), (6, 11)])
-        self.assertEqual(tags[1]["candidates"], ["earth"])
+        self.assertEqual(
+            [(tag["left_pos"], tag["right_pos"], tag["type"]) for tag in tags],
+            [(0, 5, "b"), (3, 8, "a"), (6, 11, "c")],
+        )
+        self.assertEqual(tags[2]["candidates"], ["earth"])
+
+    def test_tags_with_identical_offsets_are_sorted_by_type_and_kept(self):
+        task = make_task(text="Hello world", tags=[
+            {"left_pos": 0, "right_pos": 5, "type": "z"},
+            {"left_pos": 0, "right_pos": 5, "type": "a"},
+            {"left_pos": 0, "right_pos": 5, "type": "m"},
+        ])
+        self.repo.add_tasks([task])
+
+        tags = task_tags(self.repo.get_job(1))
+
+        self.assertEqual(
+            [(tag["left_pos"], tag["right_pos"], tag["type"]) for tag in tags],
+            [(0, 5, "a"), (0, 5, "m"), (0, 5, "z")],
+        )
+        self.assertEqual(task_tag_count(self.repo.get_job(1)), 3)
+
+    def test_update_tags_preserves_overlapping_tags(self):
+        self.repo.add_tasks([make_task(text="Hello world")])
+
+        stored = self.repo.update_tags(1, [
+            {"left_pos": 0, "right_pos": 5, "type": "a"},
+            {"left_pos": 0, "right_pos": 5, "type": "b"},
+            {"left_pos": 3, "right_pos": 8, "type": "c"},
+        ])
+
+        self.assertEqual(
+            [(tag["left_pos"], tag["right_pos"], tag["type"]) for tag in stored],
+            [(0, 5, "a"), (0, 5, "b"), (3, 8, "c")],
+        )
+        self.assertEqual(task_tag_count(self.repo.get_job(1)), 3)
 
     def test_tags_are_not_inferred_from_prediction_score(self):
         task = make_task()

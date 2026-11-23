@@ -18,26 +18,155 @@ function makeJob(raw) {
   return { text, underlines };
 }
 
-function piecesOf(job) {
-  const pieces = [];
-  let pos = 0;
-  job.underlines.forEach((u, i) => {
-    if (u.left_pos > pos) pieces.push({ text: job.text.slice(pos, u.left_pos), span: null });
-    pieces.push({ text: job.text.slice(u.left_pos, u.right_pos), span: i });
-    pos = u.right_pos;
+function tagColorFor(type, tagColors) {
+  const list = Array.isArray(tagColors) ? tagColors : [];
+  const wanted = String(type || "").toLowerCase();
+  for (const entry of list) {
+    if (entry && typeof entry.tag === "string" && entry.tag.toLowerCase() === wanted) {
+      return typeof entry.color === "string" ? entry.color : null;
+    }
+  }
+  return null;
+}
+
+function tagPriorityInfo(tag, index, tagColors) {
+  const list = Array.isArray(tagColors) ? tagColors : [];
+  const wanted = String(tag.type || "").toLowerCase();
+  let priority = -1;
+  for (let i = 0; i < list.length; i++) {
+    const entry = list[i];
+    if (entry && typeof entry.tag === "string" && entry.tag.toLowerCase() === wanted) {
+      priority = i;
+      break;
+    }
+  }
+  return {
+    index,
+    left: tag.left_pos,
+    right: tag.right_pos,
+    type: tag.type || "",
+    color: tagColorFor(tag.type, tagColors),
+    configured: priority !== -1,
+    priority,
+    length: tag.right_pos - tag.left_pos,
+  };
+}
+
+// Config order is priority; unconfigured tags fall back to longest-first.
+function compareTagPriority(a, b) {
+  if (a.configured && b.configured) {
+    if (a.priority !== b.priority) return a.priority - b.priority;
+  } else if (a.configured !== b.configured) {
+    return a.configured ? -1 : 1;
+  }
+  if (a.length !== b.length) return b.length - a.length;
+  return a.index - b.index;
+}
+
+// Identical spans fall back to config order (equal length). Non-identical
+// overlaps use longest-first so the widest tag owns the word background.
+function compareTagDisplay(a, b) {
+  if (a.length !== b.length) return b.length - a.length;
+  return compareTagPriority(a, b);
+}
+
+// Split the text at every tag boundary so overlapping tags can be drawn
+// without duplicating text. Each piece names its highest-priority covering
+// tag (the word background); the rest are stacked visual underlines.
+function displayProjection(job, tagColors) {
+  const text = job && typeof job.text === "string" ? job.text : "";
+  const all = job && Array.isArray(job.underlines) ? job.underlines : [];
+  const tagged = all
+    .map((tag, index) => ({ tag, index }))
+    .filter(({ tag }) =>
+      tag &&
+      Number.isFinite(tag.left_pos) &&
+      Number.isFinite(tag.right_pos) &&
+      tag.left_pos >= 0 &&
+      tag.right_pos > tag.left_pos &&
+      tag.right_pos <= text.length
+    );
+
+  if (!tagged.length) {
+    return text ? [{ text, span: null, tags: [], background: null, underlines: [] }] : [];
+  }
+
+  const points = new Set([0, text.length]);
+  tagged.forEach(({ tag }) => {
+    points.add(tag.left_pos);
+    points.add(tag.right_pos);
   });
-  if (pos < job.text.length) pieces.push({ text: job.text.slice(pos), span: null });
+  const bounds = [...points].sort((a, b) => a - b);
+  const pieces = [];
+
+  for (let i = 0; i < bounds.length - 1; i++) {
+    const left = bounds[i];
+    const right = bounds[i + 1];
+    if (right <= left) continue;
+
+    const covering = [];
+    tagged.forEach(({ tag, index }) => {
+      if (tag.left_pos <= left && tag.right_pos >= right) {
+        covering.push(tagPriorityInfo(tag, index, tagColors));
+      }
+    });
+    covering.sort(compareTagDisplay);
+
+    const piece = {
+      text: text.slice(left, right),
+      span: null,
+      tags: [],
+      background: null,
+      underlines: [],
+    };
+    if (covering.length) {
+      const bg = covering[0];
+      const rest = covering.slice(1).sort(compareTagPriority);
+      piece.span = bg.index;
+      piece.background = { index: bg.index, type: bg.type, color: bg.color };
+      piece.tags = [bg, ...rest].map((tag, i) => ({
+        index: tag.index,
+        type: tag.type,
+        color: tag.color,
+        role: i === 0 ? "background" : "underline",
+      }));
+      piece.underlines = rest.map((tag) => ({
+        index: tag.index,
+        type: tag.type,
+        color: tag.color,
+      }));
+    }
+    pieces.push(piece);
+  }
   return pieces;
+}
+
+function piecesOf(job, tagColors) {
+  return displayProjection(job, tagColors).map(({ text, span }) => ({ text, span }));
+}
+
+function hexToRgba(hex, alpha) {
+  const match = /^#([0-9a-f]{6})$/i.exec(String(hex || ""));
+  if (!match) return null;
+  const value = parseInt(match[1], 16);
+  const r = (value >> 16) & 255;
+  const g = (value >> 8) & 255;
+  const b = value & 255;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
 function replaceSegment(job, idx, newText) {
   const u = job.underlines[idx];
-  const right = u.right_pos;
-  const delta = newText.length - (right - u.left_pos);
-  job.text = job.text.slice(0, u.left_pos) + newText + job.text.slice(right);
-  u.right_pos = u.left_pos + newText.length; // keep the corrected word underlined
+  if (!u) return;
+  const left = u.left_pos;
+  const oldRight = u.right_pos;
+  const delta = newText.length - (oldRight - left);
+  job.text = job.text.slice(0, left) + newText + job.text.slice(oldRight);
   job.underlines.forEach((other) => {
-    if (other !== u && other.left_pos >= right) {
+    if (other.left_pos === left && other.right_pos === oldRight) {
+      other.left_pos = left;
+      other.right_pos = left + newText.length;
+    } else if (other.left_pos >= oldRight) {
       other.left_pos += delta;
       other.right_pos += delta;
     }
@@ -75,19 +204,59 @@ function applyDiffToUnderlines(oldText, newText, underlines) {
   const changeEnd = oldText.length - b;
   const delta = newText.length - oldText.length;
   const inserted = a === changeEnd ? newText.slice(a, a + delta) : null;
-  return underlines.filter((u) => {
+
+  const bounds = underlines.map((u) => ({ left: u.left_pos, right: u.right_pos }));
+  const decisions = new Map();
+
+  // Identical spans share a decision, so touching one drops the whole group.
+  underlines.forEach((u, i) => {
+    const { left, right } = bounds[i];
+    const key = left + ":" + right;
+    if (decisions.has(key)) return;
+
+    let keep;
     if (inserted !== null) {
-      if (a === u.right_pos) return isSeparator(inserted[0]);
-      if (a === u.left_pos && !isSeparator(inserted[inserted.length - 1])) return false;
+      if (a === right) {
+        keep = isSeparator(inserted[0]);
+      } else if (a === left && !isSeparator(inserted[inserted.length - 1])) {
+        keep = false;
+      }
     }
-    if (u.right_pos <= a) return true;
-    if (u.left_pos >= changeEnd) {
-      u.left_pos += delta;
-      u.right_pos += delta;
-      return true;
+    if (keep === undefined) {
+      if (right <= a) keep = true;
+      else if (left >= changeEnd) keep = true;
+      else keep = false;
     }
-    return false;
+    decisions.set(key, keep);
   });
+
+  const kept = [];
+  underlines.forEach((u, i) => {
+    const { left, right } = bounds[i];
+    if (!decisions.get(left + ":" + right)) return;
+    if (left >= changeEnd) {
+      u.left_pos = left + delta;
+      u.right_pos = right + delta;
+    }
+    kept.push(u);
+  });
+  return kept;
+}
+
+function spanAtCaret(jobOrUnderlines, off, tagColors) {
+  if (off === null || off === undefined) return null;
+  const underlines = Array.isArray(jobOrUnderlines)
+    ? jobOrUnderlines
+    : (jobOrUnderlines && jobOrUnderlines.underlines) || [];
+  const candidates = [];
+  underlines.forEach((u, index) => {
+    if (u && off >= u.left_pos && off <= u.right_pos + 1) {
+      candidates.push(tagPriorityInfo(u, index, tagColors));
+    }
+  });
+  if (!candidates.length) return null;
+  candidates.sort(compareTagPriority);
+  return candidates[0].index;
 }
 
 function approve(job) {
@@ -160,10 +329,14 @@ if (typeof module !== "undefined") {
   module.exports = {
     makeJob,
     piecesOf,
+    displayProjection,
+    tagColorFor,
+    hexToRgba,
     replaceSegment,
     drop,
     approve,
     applyDiffToUnderlines,
+    spanAtCaret,
     makeQueueItem,
     mergeWindowJobs,
     pageFromInput,
