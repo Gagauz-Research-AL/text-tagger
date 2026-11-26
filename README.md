@@ -167,6 +167,7 @@ docker compose down -v
 - Only the configured window is resident; navigation reports the full upstream page count.
 - Jumping outside the loaded window replaces it. Locally edited, unapproved items are carried forward and pinned first.
 - Reload opens the first pending item.
+- The reload glyph in the backlog header explicitly calls `POST /api/next-batch`, then refreshes the window. It is disabled while a request or window load is in flight, and locally edited items are preserved.
 - The UI polls `/api/jobs?limit=0` every five seconds for new batches.
 - Selecting an item refreshes its displayed score through `/api/score/<id>`.
 - Selecting text opens the manual tag toolbar. Available types come from `/api/tag-types` (all stored tasks); custom types are available immediately and persist after reload.

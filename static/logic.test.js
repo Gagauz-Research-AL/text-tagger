@@ -17,6 +17,7 @@ const {
   mergeWindowJobs,
   pageFromInput,
   pendingTagCount,
+  nextBatchButtonState,
   formatProbability,
 } = require("./logic.js");
 
@@ -355,6 +356,16 @@ const tagItems = [
 ];
 check("tags left sums pending resident jobs", pendingTagCount(tagItems), 3);
 check("tags left handles no items", pendingTagCount([]), 0);
+
+// --- fetch next batch button --------------------------------------------
+check("fetch button enabled when idle", nextBatchButtonState(false, false),
+  { disabled: false, label: "Fetch next batch" });
+check("fetch button disabled while fetching", nextBatchButtonState(true, false),
+  { disabled: true, label: "Fetching…" });
+check("fetch button disabled while loading window", nextBatchButtonState(false, true),
+  { disabled: true, label: "Fetch next batch" });
+check("fetch button disabled while both busy", nextBatchButtonState(true, true),
+  { disabled: true, label: "Fetching…" });
 
 // --- jump-to-page --------------------------------------------------------
 check("jump page converts display page to index", pageFromInput("11", 20), 10);

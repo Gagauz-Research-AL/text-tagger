@@ -322,6 +322,13 @@ function pendingTagCount(items) {
   }, 0);
 }
 
+function nextBatchButtonState(requestingBatch, windowLoading) {
+  return {
+    disabled: Boolean(requestingBatch || windowLoading),
+    label: requestingBatch ? "Fetching…" : "Fetch next batch",
+  };
+}
+
 function pageFromInput(value, totalPages) {
   const raw = String(value ?? "").trim();
   if (!raw) return null;
@@ -369,6 +376,7 @@ if (typeof module !== "undefined") {
     mergeWindowJobs,
     pageFromInput,
     pendingTagCount,
+    nextBatchButtonState,
     formatProbability,
   };
 }

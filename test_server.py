@@ -258,8 +258,22 @@ class ServerEndpointsTest(unittest.TestCase):
 
         self.assertEqual(status, 200)
         self.assertEqual(body["pushed"], 1)
+        self.assertEqual(body["message"], "No undispatched sentences remaining")
         self.assertEqual(proxy.call_count, 2)
         self.assertEqual(proxy.call_args_list[0].args, ("/push", "POST", {}))
+
+    def test_next_batch_reports_upstream_error(self):
+        with patch.object(
+            server,
+            "proxy_request",
+            return_value=(502, {"error": "ranker down"}),
+        ) as proxy:
+            status, body = self.request("POST", "/api/next-batch")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body["pushed"], 0)
+        self.assertEqual(body["message"], "ranker push failed with status 502")
+        self.assertEqual(proxy.call_count, 1)
 
     def test_next_batch_stops_at_window_size(self):
         with patch.object(server, "WINDOW_SIZE", 2):
