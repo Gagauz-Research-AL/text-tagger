@@ -1360,6 +1360,7 @@
               <div class="editor-scroll">
                 <div id="text-display" :contenteditable="canEdit ? 'true' : 'false'" spellcheck="false"
                      @input="onTextInput" @click="onTagClick"
+                     @mouseup="onEditorSelectionEnd" @keyup="onEditorSelectionEnd"
                      @keydown.enter="onEnter" @keydown="handleKeydown"></div>
               </div>
               <div class="tag-selection" v-if="selectionRange">
@@ -1367,7 +1368,7 @@
                 <span class="tag-selection-quote">{{ selectionRange.text }}</span>
                 <select v-model="newTagType" aria-label="Tag type">
                   <option value="">Select tag…</option>
-                  <option v-for="type in approvedTagTypes" :key="type" :value="type">{{ type }}</option>
+                  <option v-for="type in knownTagTypes" :key="type" :value="type">{{ type }}</option>
                   <option value="__custom__">Custom…</option>
                 </select>
                 <input v-if="newTagType === '__custom__'" v-model="customTagType"
@@ -1531,7 +1532,7 @@ createApp({
     requestingBatch: false, polling: false, pollTimer: null, pollInterval: 5000,
     selectionHandler: null, visibilityHandler: null,
     selectionRange: null, newTagType: "", customTagType: "",
-    approvedTagTypes: [], tagColors: [],
+    knownTagTypes: [], tagColors: [],
     history: [], future: [],
   }),
   computed: {
@@ -1726,7 +1727,7 @@ createApp({
       if (right <= left) return null;
       return { left, right, text: this.job.text.slice(left, right) };
     },
-    captureSelection() {
+    onEditorSelectionEnd() {
       if (document.activeElement !== this.displayEl()) return;
       this.selectionRange = this.selectionOffsets();
     },
@@ -1753,7 +1754,8 @@ createApp({
     onSelectionChange() {
       if (document.activeElement === this.displayEl()) {
         this.syncSelectionWithCaret();
-        this.captureSelection();
+        const range = this.selectionOffsets();
+        if (range) this.selectionRange = range;
       }
     },
     updateJobFromDOM() {
@@ -1953,7 +1955,18 @@ createApp({
       }
     },
     async applySelectionTag() {
-      if (!this.job || !this.selectionRange) return;
+      if (!this.job) return;
+      const range = normalizeSelectionRange(
+        this.selectionRange ? this.selectionRange.left : null,
+        this.selectionRange ? this.selectionRange.right : null,
+        this.job.text
+      );
+      if (!range) {
+        this.selectionRange = null;
+        this.toast = "selection lost — select text again";
+        setTimeout(() => (this.toast = ""), 3000);
+        return;
+      }
       const type = String(
         this.newTagType === "__custom__" ? this.customTagType : this.newTagType
       ).trim();
@@ -1964,11 +1977,8 @@ createApp({
       }
 
       const text = this.job.text;
-      let left = Math.max(0, Math.min(this.selectionRange.left, text.length));
-      let right = Math.max(left, Math.min(this.selectionRange.right, text.length));
-      while (left < right && /\s/.test(text[left])) left++;
-      while (right > left && /\s/.test(text[right - 1])) right--;
-      if (right <= left) return;
+      const left = range.left;
+      const right = range.right;
 
       this.pushHistory(left);
       const tag = {
@@ -1984,6 +1994,7 @@ createApp({
         a.right_pos - b.right_pos ||
         String(a.type).localeCompare(String(b.type))
       );
+      this.knownTagTypes = addTagType(this.knownTagTypes, type);
       this.sel = this.job.underlines.indexOf(tag);
       this.cand = 0;
       this.retypeText = "";
@@ -2087,7 +2098,7 @@ createApp({
         const res = await fetch("/api/tag-types", { cache: "no-store" });
         if (!res.ok) return;
         const data = await res.json();
-        this.approvedTagTypes = Array.isArray(data.tag_types) ? data.tag_types : [];
+        this.knownTagTypes = Array.isArray(data.tag_types) ? data.tag_types : [];
       } catch (e) {
         console.warn("failed to load tag types", e);
       }

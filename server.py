@@ -291,7 +291,7 @@ class Handler(BaseHTTPRequestHandler):
                 "tag_colors": TAG_COLORS,
             })
         elif path == "/api/tag-types":
-            self._json(200, {"tag_types": repo.get_approved_tag_types()})
+            self._json(200, {"tag_types": repo.get_known_tag_types()})
         elif path == "/api/jobs":
             params = self._query()
             if "offset" in params or "limit" in params:

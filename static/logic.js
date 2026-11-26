@@ -259,6 +259,32 @@ function spanAtCaret(jobOrUnderlines, off, tagColors) {
   return candidates[0].index;
 }
 
+function normalizeSelectionRange(left, right, text) {
+  if (left === null || left === undefined || right === null || right === undefined) return null;
+  const source = typeof text === "string" ? text : "";
+  const start = Number(left);
+  const end = Number(right);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  let lo = Math.max(0, Math.min(Math.trunc(start), source.length));
+  let hi = Math.max(lo, Math.min(Math.trunc(end), source.length));
+  while (lo < hi && /\s/.test(source[lo])) lo++;
+  while (hi > lo && /\s/.test(source[hi - 1])) hi--;
+  if (hi <= lo) return null;
+  return { left: lo, right: hi, text: source.slice(lo, hi) };
+}
+
+function addTagType(types, value) {
+  const next = Array.isArray(types) ? types.slice() : [];
+  const type = String(value || "").trim();
+  if (!type) return next;
+  const lower = type.toLowerCase();
+  if (!next.some((item) => String(item).toLowerCase() === lower)) {
+    next.push(type);
+  }
+  next.sort((a, b) => String(a).toLowerCase().localeCompare(String(b).toLowerCase()));
+  return next;
+}
+
 function approve(job) {
   return job.text;
 }
@@ -337,6 +363,8 @@ if (typeof module !== "undefined") {
     approve,
     applyDiffToUnderlines,
     spanAtCaret,
+    normalizeSelectionRange,
+    addTagType,
     makeQueueItem,
     mergeWindowJobs,
     pageFromInput,

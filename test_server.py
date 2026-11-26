@@ -416,7 +416,7 @@ class ServerEndpointsTest(unittest.TestCase):
             },
         )
 
-    def test_tag_types_endpoint_returns_approved_types_only(self):
+    def test_tag_types_endpoint_includes_pending_and_approved_types(self):
         tagged = make_task(text="Hello world", sentence_index=1)
         tagged["data"]["tags"] = [{"left_pos": 0, "right_pos": 5, "type": "approved-type"}]
         pending = make_task(text="Second sentence", sentence_index=2)
@@ -427,7 +427,7 @@ class ServerEndpointsTest(unittest.TestCase):
         status, body = self.request("GET", "/api/tag-types")
 
         self.assertEqual(status, 200)
-        self.assertEqual(body["tag_types"], ["approved-type"])
+        self.assertEqual(body["tag_types"], ["approved-type", "pending-type"])
 
     def test_webhook_drops_configured_tag_types(self):
         self.request("POST", "/api/projects/1/import", [make_task(text="Hello world")])

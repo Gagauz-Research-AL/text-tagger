@@ -11,6 +11,8 @@ const {
   approve,
   applyDiffToUnderlines,
   spanAtCaret,
+  normalizeSelectionRange,
+  addTagType,
   makeQueueItem,
   mergeWindowJobs,
   pageFromInput,
@@ -248,6 +250,31 @@ const longestJob = makeJob({
 check("spanAtCaret falls back to longest span", spanAtCaret(longestJob, 2, []),
   longestJob.underlines.findIndex((u) => u.type === "long"));
 check("spanAtCaret returns null outside tags", spanAtCaret(caretJob, 99, priorityConfig), null);
+
+// --- selection range normalization ---------------------------------------
+check("selection range trims surrounding whitespace",
+  normalizeSelectionRange(3, 8, "one two "), { left: 4, right: 7, text: "two" });
+check("selection range clamps offsets",
+  normalizeSelectionRange(-5, 99, "abcdef"), { left: 0, right: 6, text: "abcdef" });
+check("selection range rejects collapsed selections",
+  normalizeSelectionRange(2, 2, "abcdef"), null);
+check("selection range rejects whitespace-only selections",
+  normalizeSelectionRange(3, 5, "     "), null);
+check("selection range rejects reversed or invalid offsets",
+  [normalizeSelectionRange(5, 2, "abcdef"), normalizeSelectionRange(null, 2, "abc")],
+  [null, null]);
+check("selection range rejects missing text",
+  normalizeSelectionRange(0, 2, null), null);
+
+// --- tag type list -------------------------------------------------------
+check("addTagType trims and adds", addTagType([], "  spelling  "), ["spelling"]);
+check("addTagType preserves first casing and sorts case-insensitively",
+  addTagType(["Beta", "alpha"], "beta"), ["alpha", "Beta"]);
+check("addTagType inserts a new type in sorted order",
+  addTagType(["b", "A"], "c"), ["A", "b", "c"]);
+check("addTagType ignores empty values", addTagType(["a"], "   "), ["a"]);
+check("addTagType handles missing input", addTagType(null, "a"), ["a"]);
+check("addTagType returns a copy", addTagType(["a"], ""), ["a"]);
 
 // --- undo mechanism: snapshot before edit, pop on Ctrl+Z ------------------
 // This is exactly what index.html does on every edit and every Ctrl+Z.

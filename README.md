@@ -147,7 +147,7 @@ docker compose down -v
 | `GET` | `/api/jobs?limit=0` | Metadata only: totals, pending position, latest ID |
 | `GET` | `/api/job/<id>` | Full job text and explicit tags |
 | `GET` | `/api/score/<id>` | Fresh prediction score from upstream |
-| `GET` | `/api/tag-types` | Unique tag types from approved tasks |
+| `GET` | `/api/tag-types` | Unique tag types from all stored tasks |
 | `GET` | `/api/tasks?project=1` | Upstream-compatible task list |
 | `GET` | `/api/users/<id>` | Upstream-compatible user lookup |
 | `POST` | `/api/projects/<id>/import` | Import tasks; also accepts `/tasks` |
@@ -169,7 +169,7 @@ docker compose down -v
 - Reload opens the first pending item.
 - The UI polls `/api/jobs?limit=0` every five seconds for new batches.
 - Selecting an item refreshes its displayed score through `/api/score/<id>`.
-- Selecting text opens the manual tag toolbar. Available types come from `/api/tag-types` (approved tasks only); custom types are supported.
+- Selecting text opens the manual tag toolbar. Available types come from `/api/tag-types` (all stored tasks); custom types are available immediately and persist after reload.
 - `tags left` is the sum of server `tag_count` values for resident pending jobs.
 - Approving the final resident item loads the next window automatically. If no work remains, `/api/next-batch` is requested.
 

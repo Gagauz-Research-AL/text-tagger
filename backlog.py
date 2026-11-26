@@ -387,12 +387,10 @@ class JsonBacklogRepository:
             self._save_unlocked()
             return True
 
-    def get_approved_tag_types(self):
+    def get_known_tag_types(self):
         with self.lock:
             types = set()
             for task in self.data["tasks"].values():
-                if task.get("status") != "approved":
-                    continue
                 for tag in task_tags(task):
                     tag_type = tag.get("type")
                     if tag_type:

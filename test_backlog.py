@@ -163,6 +163,28 @@ class BacklogRepositoryTest(unittest.TestCase):
         self.assertEqual(migrated.get_job(1)["legacy_id"], "job-101")
         self.assertEqual(task_text(migrated.get_job(1)), "Legacy text")
 
+    def test_known_tag_types_include_all_statuses_and_skip_malformed(self):
+        self.repo.add_tasks([
+            make_task(sentence_index=1, tags=[
+                {"left_pos": 0, "right_pos": 5, "type": "queued-type"},
+                {"left_pos": 0, "right_pos": 5, "type": 123},
+                {"left_pos": 0, "right_pos": 99, "type": "out-of-range"},
+            ]),
+            make_task(sentence_index=2, tags=[
+                {"left_pos": 0, "right_pos": 5, "type": "approved-type"},
+            ]),
+            make_task(sentence_index=3, tags=[
+                {"left_pos": 0, "right_pos": 5, "type": "skipped-type"},
+            ]),
+        ])
+        self.repo.update_status(2, "approved")
+        self.repo.update_status(3, "skipped")
+
+        self.assertEqual(
+            self.repo.get_known_tag_types(),
+            ["approved-type", "queued-type", "skipped-type"],
+        )
+
     def test_explicit_tags_are_counted_and_normalized(self):
         task = make_task(text="Hello world", tags=[
             {"limit": {"left_pos": 6, "right_pos": 11}, "type": "spelling", "candidates": ["earth", "planet"]},
