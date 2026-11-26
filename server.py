@@ -9,7 +9,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from backlog import JsonBacklogRepository, task_tags, task_text, utc_now
+from backlog import JsonBacklogRepository, log_review_failure, task_tags, task_text, utc_now
 
 # Configure Logging
 logging.basicConfig(
@@ -508,11 +508,19 @@ class Handler(BaseHTTPRequestHandler):
                 job_id = raw.get("id")
                 final_text = raw.get("text")
                 if job_id is None or not isinstance(final_text, str):
+                    log_review_failure(
+                        "approved",
+                        job_id=job_id,
+                        reason="invalid request: id and text are required",
+                    )
                     self._json(400, {"error": "id and text are required"})
                     return
 
                 job = repo.get_job(job_id)
                 if not job:
+                    log_review_failure(
+                        "approved", job_id=job_id, reason="job not found",
+                    )
                     self._json(404, {"error": "job not found"})
                     return
 
@@ -526,6 +534,11 @@ class Handler(BaseHTTPRequestHandler):
                     repo.update_status(job_id, "approved")
                     self._json(200, {"status": "saved", "id": job["id"]})
                 else:
+                    log_review_failure(
+                        "approved",
+                        task=job,
+                        reason=f"ranker webhook failed: {code}",
+                    )
                     self._json(code if code >= 400 else 502, {
                         "status": "error",
                         "id": job["id"],
@@ -537,7 +550,17 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/api/unapprove", "/api/reopen", "/api/skip"):
                 job_id = raw.get("id")
                 status = "skipped" if path == "/api/skip" else "queued"
-                if not repo.update_status(job_id, status):
+                if path == "/api/skip":
+                    action = "rejected" if raw.get("action") == "reject" else "skipped"
+                elif path == "/api/unapprove":
+                    action = "unapproved"
+                else:
+                    action = "reopened"
+                log_status = "rejected" if action == "rejected" else None
+                if not repo.update_status(job_id, status, log_status=log_status):
+                    log_review_failure(
+                        action, job_id=job_id, reason="job not found",
+                    )
                     self._json(404, {"error": "job not found"})
                     return
                 if path == "/api/skip":
@@ -550,6 +573,11 @@ class Handler(BaseHTTPRequestHandler):
                             logger.warning(
                                 "Ranker rejection webhook failed for job %s: %s %s",
                                 job_id, code, response,
+                            )
+                            log_review_failure(
+                                action,
+                                task=job,
+                                reason=f"ranker rejection webhook failed: {code}",
                             )
                 self._json(200, {"status": "queued" if status == "queued" else "skipped", "id": job_id})
                 return

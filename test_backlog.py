@@ -5,7 +5,9 @@ from pathlib import Path
 
 from backlog import (
     JsonBacklogRepository,
+    log_review_failure,
     make_source_key,
+    review_text_preview,
     task_tag_count,
     task_tags,
     task_text,
@@ -56,6 +58,93 @@ class BacklogRepositoryTest(unittest.TestCase):
         self.assertEqual(stored["status"], "queued")
         self.assertEqual(stored["data"], task["data"])
         self.assertEqual(stored["source_key"], make_source_key(task["data"]))
+
+    def test_import_logs_review_entry_with_capped_text(self):
+        with self.assertLogs("backlog", level="INFO") as captured:
+            self.repo.add_tasks([make_task(text="abcdefghijklmnopqrstuvwxyz")])
+
+        reviews = [
+            record.getMessage() for record in captured.records
+            if "[status=" in record.getMessage()
+        ]
+        self.assertEqual(reviews, [
+            "Importing... [status=imported; job_id=1; file='doc.txt'; "
+            "relative_path=''; page=0; sentence=1; "
+            "text='abcdefghijklmnopqrst...']"
+        ])
+
+    def test_duplicate_import_does_not_log_imported_again(self):
+        self.repo.add_tasks([make_task()])
+
+        with self.assertLogs("backlog", level="INFO") as captured:
+            self.repo.add_tasks([make_task()])
+
+        reviews = [
+            record.getMessage() for record in captured.records
+            if "[status=" in record.getMessage()
+        ]
+        self.assertEqual(reviews, [])
+
+    def test_status_changes_log_descriptive_labels(self):
+        self.repo.add_tasks([make_task()])
+
+        with self.assertLogs("backlog", level="INFO") as captured:
+            self.repo.update_status(1, "approved")
+            self.repo.update_status(1, "queued")
+            self.repo.update_status(1, "skipped")
+            self.repo.update_status(1, "queued")
+
+        lines = [
+            record.getMessage() for record in captured.records
+            if "[status=" in record.getMessage()
+        ]
+        labels = [
+            line.split("status=", 1)[1].split(";", 1)[0] for line in lines
+        ]
+        actions = [line.split(" [", 1)[0] for line in lines]
+        self.assertEqual(labels, ["approved", "unapproved", "skipped", "reopened"])
+        self.assertEqual(
+            actions,
+            ["Submitting...", "Unapproving...", "Skipping...", "Reopening..."],
+        )
+
+    def test_reject_log_override_uses_rejected_status(self):
+        self.repo.add_tasks([make_task()])
+
+        with self.assertLogs("backlog", level="INFO") as captured:
+            self.repo.update_status(1, "skipped", log_status="rejected")
+
+        lines = [
+            record.getMessage() for record in captured.records
+            if "[status=" in record.getMessage()
+        ]
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("Submitting... [status=rejected;"))
+        self.assertEqual(self.repo.get_job(1)["status"], "skipped")
+
+    def test_failure_log_includes_failed_status_and_reason(self):
+        self.repo.add_tasks([make_task()])
+        task = self.repo.get_job(1)
+
+        with self.assertLogs("backlog", level="INFO") as captured:
+            log_review_failure(
+                "rejected", task=task, reason="ranker rejection webhook failed: 500",
+            )
+
+        lines = [
+            record.getMessage() for record in captured.records
+            if "[status=" in record.getMessage()
+        ]
+        self.assertEqual(lines, [
+            "Submitting... [status=failed; job_id=1; file='doc.txt'; "
+            "relative_path=''; page=0; sentence=1; text='Hello world'; "
+            "reason='ranker rejection webhook failed: 500']"
+        ])
+
+    def test_review_text_preview_caps_only_above_limit(self):
+        self.assertEqual(review_text_preview("abcdefghijklmnopqrst"), "abcdefghijklmnopqrst")
+        self.assertEqual(review_text_preview("abcdefghijklmnopqrstu"), "abcdefghijklmnopqrst...")
+        self.assertEqual(review_text_preview("short"), "short")
 
     def test_duplicate_coordinates_skip_and_preserve_existing_task(self):
         self.repo.add_tasks([make_task(text="first")])

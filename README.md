@@ -174,6 +174,31 @@ docker compose down -v
 - `tags left` is the sum of server `tag_count` values for resident pending jobs.
 - Approving the final resident item loads the next window automatically. If no work remains, `/api/next-batch` is requested.
 
+### Review logging
+
+Text-tagger writes one line for each new imported task, each status transition,
+and each action failure:
+
+```text
+Importing... [status=imported; job_id=7; file='doc.pdf'; relative_path='nested/doc.pdf'; page=0; sentence=12; text='Ana Sözü bir cümle...']
+Submitting... [status=approved; job_id=7; file='doc.pdf'; relative_path='nested/doc.pdf'; page=0; sentence=12; text='Ana Sözü bir cümle...']
+Submitting... [status=rejected; job_id=7; file='doc.pdf'; relative_path='nested/doc.pdf'; page=0; sentence=12; text='Ana Sözü bir cümle...']
+Skipping... [status=skipped; job_id=7; file='doc.pdf'; relative_path='nested/doc.pdf'; page=0; sentence=12; text='Ana Sözü bir cümle...']
+Submitting... [status=failed; job_id=7; file='doc.pdf'; relative_path='nested/doc.pdf'; page=0; sentence=12; text='Ana Sözü bir cümle...'; reason='ranker webhook failed: 500']
+```
+
+Actions are `Importing...`, `Submitting...`, `Unapproving...`, `Skipping...`,
+and `Reopening...`; the corresponding status values are `imported`, `approved`,
+`rejected`, `unapproved`, `skipped`, and `reopened`.
+Reject is logged as `Submitting... [status=rejected]`; Skip is logged as
+`Skipping... [status=skipped]`. Both still persist as the internal status
+`skipped`.
+Action failures are logged with `status=failed` and a `reason` field, including
+missing jobs, invalid approval requests, and failed upstream webhook calls.
+The text preview is capped at 20 characters with `...` appended only when it is
+longer. Logs use the existing container logger; no sentence tags, credentials, or
+secrets are logged.
+
 ### Upstream integration
 
 The upstream service is expected to be reachable at `RANKER_SERVER_URL` and expose:

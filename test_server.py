@@ -498,6 +498,25 @@ class ServerEndpointsTest(unittest.TestCase):
         self.assertNotIn("tags", captured["payload"]["task"]["data"])
         self.assertEqual(server.repo.get_job(1)["status"], "skipped")
 
+    def test_reject_action_logs_submitting_with_rejected_status(self):
+        self.request("POST", "/api/projects/1/import", [make_task(text="Hello world")])
+
+        with patch.object(server, "proxy_request", return_value=(200, {"result": "ok"})):
+            with self.assertLogs("backlog", level="INFO") as captured:
+                status, body = self.request(
+                    "POST", "/api/skip", {"id": 1, "action": "reject"},
+                )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body["status"], "skipped")
+        lines = [
+            record.getMessage() for record in captured.records
+            if "[status=" in record.getMessage()
+        ]
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("Submitting... [status=rejected;"))
+        self.assertEqual(server.repo.get_job(1)["status"], "skipped")
+
     def test_job_tags_endpoint_persists_normalized_tags(self):
         self.request("POST", "/api/projects/1/import", [make_task(text="Hello world")])
 
@@ -596,10 +615,53 @@ class ServerEndpointsTest(unittest.TestCase):
         self.request("POST", "/api/projects/1/import", [make_task()])
 
         with patch.object(server, "proxy_request", return_value=(500, {"error": "down"})):
-            status, _ = self.request("POST", "/api/result", {"id": 1, "text": "Edited"})
+            with self.assertLogs("backlog", level="INFO") as captured:
+                status, _ = self.request("POST", "/api/result", {"id": 1, "text": "Edited"})
 
         self.assertEqual(status, 500)
         self.assertEqual(server.repo.get_job(1)["status"], "queued")
+        lines = [
+            record.getMessage() for record in captured.records
+            if "status=failed" in record.getMessage()
+        ]
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("Submitting... [status=failed;"))
+        self.assertIn("reason='ranker webhook failed: 500'", lines[0])
+
+    def test_skip_webhook_failure_logs_failed_action(self):
+        self.request("POST", "/api/projects/1/import", [make_task()])
+
+        with patch.object(server, "proxy_request", return_value=(500, {"error": "down"})):
+            with self.assertLogs("backlog", level="INFO") as captured:
+                status, body = self.request(
+                    "POST", "/api/skip", {"id": 1, "action": "reject"},
+                )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body["status"], "skipped")
+        self.assertEqual(server.repo.get_job(1)["status"], "skipped")
+        lines = [
+            record.getMessage() for record in captured.records
+            if "status=failed" in record.getMessage()
+        ]
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("Submitting... [status=failed;"))
+        self.assertIn("reason='ranker rejection webhook failed: 500'", lines[0])
+
+    def test_reopen_missing_job_logs_failure(self):
+        with self.assertLogs("backlog", level="INFO") as captured:
+            status, body = self.request("POST", "/api/reopen", {"id": 99})
+
+        self.assertEqual(status, 404)
+        self.assertEqual(body, {"error": "job not found"})
+        lines = [
+            record.getMessage() for record in captured.records
+            if "status=failed" in record.getMessage()
+        ]
+        self.assertEqual(lines, [
+            "Reopening... [status=failed; job_id=99; file=''; relative_path=''; "
+            "page=None; sentence=None; text=''; reason='job not found']"
+        ])
 
 
 if __name__ == "__main__":

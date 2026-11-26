@@ -34,6 +34,49 @@ def task_text(task):
     return text if isinstance(text, str) else str(text)
 
 
+def review_text_preview(text, limit=20):
+    value = text if isinstance(text, str) else str(text)
+    if len(value) > limit:
+        return value[:limit] + "..."
+    return value
+
+
+REVIEW_ACTIONS = {
+    "imported": "Importing...",
+    "approved": "Submitting...",
+    "rejected": "Submitting...",
+    "unapproved": "Unapproving...",
+    "skipped": "Skipping...",
+    "reopened": "Reopening...",
+}
+
+
+def _log_review(status, task, action=None, reason=None):
+    data = task.get("data") if isinstance(task.get("data"), dict) else {}
+    action_key = action or status
+    action_text = REVIEW_ACTIONS.get(action_key, f"{action_key.capitalize()}...")
+    fields = [
+        f"status={status}",
+        f"job_id={task.get('id')}",
+        f"file={data.get('file_name', '')!r}",
+        f"relative_path={data.get('relative_path', '')!r}",
+        f"page={data.get('page_nr')}",
+        f"sentence={data.get('sentence_index')}",
+        f"text={review_text_preview(task_text(task))!r}",
+    ]
+    if reason is not None:
+        fields.append(f"reason={reason!r}")
+    logger.info("%s [%s]", action_text, "; ".join(fields))
+
+
+def log_review_failure(action, task=None, reason="", job_id=None):
+    if not isinstance(task, dict):
+        task = {"id": job_id}
+    elif task.get("id") is None:
+        task = {**task, "id": job_id}
+    _log_review("failed", task, action=action, reason=reason)
+
+
 def task_score(task):
     predictions = task.get("predictions") or []
     if not predictions or not isinstance(predictions[0], dict):
@@ -251,6 +294,7 @@ class JsonBacklogRepository:
         duplicates = 0
         skipped = 0
         task_ids = []
+        created_tasks = []
         now = utc_now()
 
         with self.lock:
@@ -275,7 +319,7 @@ class JsonBacklogRepository:
 
                 tid = int(self.data["next_id"])
                 self.data["next_id"] = tid + 1
-                self.data["tasks"][str(tid)] = {
+                task = {
                     "id": tid,
                     "source_key": source_key,
                     "data": data,
@@ -285,15 +329,19 @@ class JsonBacklogRepository:
                     "created_at": now,
                     "updated_at": now,
                 }
+                self.data["tasks"][str(tid)] = task
                 if source_key is not None:
                     self._source_index[source_key] = str(tid)
                 created += 1
                 predictions_added += len(predictions)
                 task_ids.append(tid)
+                created_tasks.append(task)
 
             if created:
                 self._save_unlocked()
 
+        for task in created_tasks:
+            _log_review("imported", task)
         if skipped:
             logger.warning("Import skipped %d malformed item(s)", skipped)
         logger.info(
@@ -374,18 +422,29 @@ class JsonBacklogRepository:
             total_predictions = sum(len(task.get("predictions") or []) for task in tasks)
             return tasks, total_annotations, total_predictions
 
-    def update_status(self, job_id, status):
+    def update_status(self, job_id, status, log_status=None):
         if status not in VALID_STATUSES:
             return False
+        log_label = None
         with self.lock:
             task = self.data["tasks"].get(str(job_id))
             if not task:
                 return False
+            previous = task.get("status", "queued")
             task["status"] = status
             task["version"] = int(task.get("version", 1)) + 1
             task["updated_at"] = utc_now()
             self._save_unlocked()
-            return True
+            if previous != status:
+                log_label = log_status or status
+                if log_status is None and status == "queued":
+                    if previous == "approved":
+                        log_label = "unapproved"
+                    elif previous == "skipped":
+                        log_label = "reopened"
+        if log_label:
+            _log_review(log_label, task)
+        return True
 
     def get_known_tag_types(self):
         with self.lock:

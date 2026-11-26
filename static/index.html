@@ -2248,7 +2248,7 @@ createApp({
       if (item.id === this.activeId) return;
       this.loadItem(item);
     },
-    async skipItem(item) {
+    async skipItem(item, action = "skip") {
       if (item.status === "approved") return;
       const id = item.id;
       item.status = "skipped";
@@ -2257,7 +2257,7 @@ createApp({
       try {
         await fetch("/api/skip", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id }),
+          body: JSON.stringify({ id, action }),
         });
       } catch (e) {
         console.error("skip log failed", e);
@@ -2454,7 +2454,7 @@ createApp({
     },
     async reject() {
       if (!this.canReject) return;
-      await this.skipItem(this.activeItem);
+      await this.skipItem(this.activeItem, "reject");
     },
   },
     async mounted() {
