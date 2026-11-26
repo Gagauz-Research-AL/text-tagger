@@ -259,6 +259,47 @@ function spanAtCaret(jobOrUnderlines, off, tagColors) {
   return candidates[0].index;
 }
 
+function primaryTagIndex(jobOrUnderlines, index, tagColors) {
+  const underlines = Array.isArray(jobOrUnderlines)
+    ? jobOrUnderlines
+    : (jobOrUnderlines && jobOrUnderlines.underlines) || [];
+  const idx = index;
+  if (typeof idx !== "number" || !Number.isInteger(idx) || idx < 0 || idx >= underlines.length) {
+    return null;
+  }
+  const target = underlines[idx];
+  if (!target ||
+      !Number.isFinite(target.left_pos) ||
+      !Number.isFinite(target.right_pos)) {
+    return null;
+  }
+
+  let best = null;
+  underlines.forEach((u, i) => {
+    if (!u ||
+        !Number.isFinite(u.left_pos) ||
+        !Number.isFinite(u.right_pos) ||
+        u.left_pos !== target.left_pos ||
+        u.right_pos !== target.right_pos) {
+      return;
+    }
+    const info = tagPriorityInfo(u, i, tagColors);
+    if (!best || compareTagPriority(info, best) < 0) best = info;
+  });
+  return best ? best.index : null;
+}
+
+function tagPrefill(job, index, tagColors) {
+  if (!job || typeof job.text !== "string" || !Array.isArray(job.underlines)) return null;
+  const idx = primaryTagIndex(job.underlines, index, tagColors);
+  if (idx === null) return null;
+  const tag = job.underlines[idx];
+  const left = Math.max(0, Math.trunc(tag.left_pos));
+  const right = Math.min(job.text.length, Math.trunc(tag.right_pos));
+  if (right <= left) return null;
+  return { index: idx, text: job.text.slice(left, right) };
+}
+
 function normalizeSelectionRange(left, right, text) {
   if (left === null || left === undefined || right === null || right === undefined) return null;
   const source = typeof text === "string" ? text : "";
@@ -370,6 +411,7 @@ if (typeof module !== "undefined") {
     approve,
     applyDiffToUnderlines,
     spanAtCaret,
+    tagPrefill,
     normalizeSelectionRange,
     addTagType,
     makeQueueItem,

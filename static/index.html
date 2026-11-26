@@ -1477,7 +1477,7 @@
                 <div class="aside-block">
                   <h2 class="aside-label">Retype or split</h2>
                   <form class="form-row" @submit.prevent="retype">
-                    <input type="text" v-model="retypeText" :placeholder="'Replace \u201c' + current.text + '\u201d \u2014 add a space to split'">
+                    <input ref="retypeInput" type="text" v-model="retypeText" :placeholder="'Replace \u201c' + current.text + '\u201d \u2014 add a space to split'">
                     <button class="pill small" type="submit">Replace</button>
                   </form>
                 </div>
@@ -1900,7 +1900,7 @@ createApp({
     onTagClick(ev) {
       const t = ev.target.closest(".tag");
       if (t) {
-        this.select(+t.dataset.i);
+        this.select(+t.dataset.i, { prefill: true });
       } else {
         this.syncSelectionWithCaret();
       }
@@ -1927,7 +1927,33 @@ createApp({
       this.setCaretOffset(off + 1);
       this.syncSelectionWithCaret();
     },
-    select(i) { this.sel = i; this.cand = 0; this.retypeText = ""; this.styleSelected(); },
+    select(i, options = {}) {
+      this.sel = i;
+      this.cand = 0;
+      this.retypeText = "";
+      if (options.prefill) {
+        const prefill = tagPrefill(this.job, i, this.tagColors);
+        if (prefill) {
+          this.sel = prefill.index;
+          this.retypeText = prefill.text;
+          this.focusRetypeInput();
+        } else {
+          this.sel = null;
+        }
+      }
+      this.styleSelected();
+    },
+    focusRetypeInput() {
+      this.$nextTick(() => {
+        const input = this.$refs.retypeInput;
+        if (!input || typeof input.focus !== "function") return;
+        input.focus();
+        if (typeof input.setSelectionRange === "function") {
+          const end = String(input.value || "").length;
+          input.setSelectionRange(end, end);
+        }
+      });
+    },
     onTextInput(ev) {
       this.updateJobFromDOM();
     },

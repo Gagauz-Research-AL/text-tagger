@@ -11,6 +11,7 @@ const {
   approve,
   applyDiffToUnderlines,
   spanAtCaret,
+  tagPrefill,
   normalizeSelectionRange,
   addTagType,
   makeQueueItem,
@@ -251,6 +252,17 @@ const longestJob = makeJob({
 check("spanAtCaret falls back to longest span", spanAtCaret(longestJob, 2, []),
   longestJob.underlines.findIndex((u) => u.type === "long"));
 check("spanAtCaret returns null outside tags", spanAtCaret(caretJob, 99, priorityConfig), null);
+
+// --- replacement-box prefill ---------------------------------------------
+check("tag prefill uses the selected tag text", tagPrefill(overlapJob, 2, colorConfig),
+  { index: 2, text: "two" });
+check("tag prefill resolves identical spans by config priority",
+  tagPrefill(overlapJob, 0, colorConfig), { index: 1, text: "one" });
+check("tag prefill falls back to the first identical span without config",
+  tagPrefill(overlapJob, 0, []), { index: 0, text: "one" });
+check("tag prefill clears when no tag is selected", tagPrefill(overlapJob, null, colorConfig), null);
+check("tag prefill ignores an invalid tag index", tagPrefill(overlapJob, 3, colorConfig), null);
+check("tag prefill handles a missing job", tagPrefill(null, 0, colorConfig), null);
 
 // --- selection range normalization ---------------------------------------
 check("selection range trims surrounding whitespace",

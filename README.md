@@ -171,6 +171,7 @@ docker compose down -v
 - The UI polls `/api/jobs?limit=0` every five seconds for new batches.
 - Selecting an item refreshes its displayed score through `/api/score/<id>`.
 - Selecting text opens the manual tag toolbar. Available types come from `/api/tag-types` (all stored tasks); custom types are available immediately and persist after reload.
+- Clicking a tag pre-fills “Retype or split” with that tag's current text and moves focus to the input. Identical spans resolve through `tag_color_config.json` priority; internal caret changes and clearing the selection only clear the box, so operator input is replaced only by an explicit tag click.
 - `tags left` is the sum of server `tag_count` values for resident pending jobs.
 - Approving the final resident item loads the next window automatically. If no work remains, `/api/next-batch` is requested.
 
