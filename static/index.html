@@ -1580,7 +1580,7 @@ createApp({
     requestingBatch: false, polling: false, pollTimer: null, pollInterval: 5000,
     selectionHandler: null, visibilityHandler: null,
     selectionRange: null, newTagType: "", customTagType: "",
-    knownTagTypes: [], tagColors: [],
+    knownTagTypes: [], tagColors: [], actionRequiredTags: [],
     history: [], future: [],
   }),
   computed: {
@@ -1618,7 +1618,7 @@ createApp({
       };
     },
     tagsLeft() {
-      return pendingTagCount(this.queue);
+      return pendingActionTagCount(this.queue);
     },
     docTagsLeft() {
       return this.job ? this.job.underlines.length : 0;
@@ -2001,10 +2001,15 @@ createApp({
         this.renderDisplay();
       }
     },
+    applyJobCounts(item, job) {
+      const underlines = job && Array.isArray(job.underlines) ? job.underlines : [];
+      item.tag_count = underlines.length;
+      item.action_tag_count = actionTagCount(underlines, this.actionRequiredTags);
+    },
     syncActiveTagCount() {
       const item = this.activeItem;
       if (item && this.job) {
-        item.tag_count = this.job.underlines.length;
+        this.applyJobCounts(item, this.job);
         item.dirty = true;
       }
     },
@@ -2026,6 +2031,9 @@ createApp({
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
         if (typeof data.tag_count === "number") item.tag_count = data.tag_count;
+        if (typeof data.action_tag_count === "number") {
+          item.action_tag_count = data.action_tag_count;
+        }
       } catch (e) {
         this.toast = "failed to save tags: " + e;
         setTimeout(() => (this.toast = ""), 5000);
@@ -2170,6 +2178,60 @@ createApp({
       const page = Number.isInteger(data.first_pending_page) ? data.first_pending_page : 0;
       await this.loadWindow(page, { openFirst: true });
     },
+    async refreshResidentWindow() {
+      if (this.windowLoading) return;
+      this.windowLoading = true;
+      this.saveActive();
+
+      const activeId = this.activeId;
+      const activeItem = this.activeItem;
+      const activeState = activeItem ? {
+        job: activeItem.job,
+        history: activeItem.history,
+        future: activeItem.future,
+        sel: activeItem.sel,
+        cand: activeItem.cand,
+        retypeText: activeItem.retypeText,
+      } : null;
+      const page = this.page;
+      const offset = this.windowStartOffset;
+
+      try {
+        const res = await fetch(
+          "/api/jobs?offset=" + offset + "&limit=" + this.windowSize,
+          { cache: "no-store" }
+        );
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+
+        this.applyPaginationMeta(data);
+        this.windowStartOffset = Number(data.offset) || offset;
+        this.windowStartPage = Math.floor(this.windowStartOffset / this.pageSize);
+        this.page = Math.max(0, Math.min(page, this.totalPages - 1));
+        this.queue = mergeWindowJobs(this.queue, data.jobs || [], this.windowStartOffset);
+
+        const active = this.queue.find(item => item.id === activeId);
+        if (!active) {
+          this.clearEditor();
+        } else {
+          if (activeState && !active.carried) {
+            active.job = activeState.job;
+            active.history = activeState.history;
+            active.future = activeState.future;
+            active.sel = activeState.sel;
+            active.cand = activeState.cand;
+            active.retypeText = activeState.retypeText;
+          }
+          if (active.status === "queued") active.status = "reviewing";
+        }
+
+        this.$nextTick(() => this.renderDisplay());
+      } catch (e) {
+        console.warn("failed to refresh window", e);
+      } finally {
+        this.windowLoading = false;
+      }
+    },
     async loadTagTypes() {
       try {
         const res = await fetch("/api/tag-types", { cache: "no-store" });
@@ -2240,6 +2302,7 @@ createApp({
       if (this.activeId !== item.id) return;
 
       this.job = { ...item.job, underlines: item.job.underlines.map(u => ({ ...u })) };
+      this.applyJobCounts(item, this.job);
       this.history = item.history ? item.history.map(h => ({ ...h, underlines: h.underlines.map(u => ({ ...u })) })) : [];
       this.future = item.future ? item.future.map(f => ({ ...f, underlines: f.underlines.map(u => ({ ...u })) })) : [];
       this.sel = item.sel;
@@ -2373,6 +2436,7 @@ createApp({
         if (!changed) return;
 
         if (this.activeItem) {
+          await this.refreshResidentWindow();
           this.toast = "new items available";
           setTimeout(() => (this.toast = ""), 3000);
         } else if (this.firstPendingPage !== null) {
@@ -2481,6 +2545,7 @@ createApp({
         candidates: u.candidates.slice(),
       }));
       item.tag_count = tags.length;
+      item.action_tag_count = actionTagCount(tags, this.actionRequiredTags);
       item.submitting = true;
       this.saveActive();
       try {
@@ -2530,6 +2595,9 @@ createApp({
         }
         if (Array.isArray(config.tag_colors)) {
           this.tagColors = config.tag_colors;
+        }
+        if (Array.isArray(config.action_required_tags)) {
+          this.actionRequiredTags = config.action_required_tags;
         }
         await this.loadTagTypes();
         await this.loadInitial();

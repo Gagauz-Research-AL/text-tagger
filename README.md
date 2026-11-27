@@ -44,7 +44,7 @@ No frontend build step is required. `static/index.html` loads Vue and the shared
 | `static/index.html` | Vue application and styling |
 | `static/logic.js` | Pure edit/windowing/tag-formatting helpers |
 | `static/logic.test.js` | Node test suite for `logic.js` |
-| `tag_rules.json` | Configurable tag types removed before sending to upstream |
+| `tag_rules.json` | Configurable tags removed before sending and counted as action-required |
 | `docker-compose.yml` | Proxy + ranker services, network, ports, volumes, healthchecks |
 | `test_backlog.py` | Repository tests |
 | `test_server.py` | HTTP/API/webhook tests |
@@ -117,6 +117,8 @@ Rules and invariants:
 
 `tag_rules.json` contains `drop_on_send`, a list of case-insensitive tag type names. Matching tags are removed only from the upstream webhook payload. Proxy storage and UI retain them.
 
+It also contains `action_required`, a list of case-insensitive tag types counted by “Tags left”. Only configured types count; all other tags, including future manually added types, are optional. The server exposes the list as `action_required_tags` from `/api/ui-config`; missing or invalid config falls back to `hyphenised`, `romanism`, and `hyphenated-multi-variant`.
+
 `tag_color_config.json` is an ordered list of `{"tag": "...", "color": "#rrggbb"}` entries. Order is display priority: the first matching tag on a word supplies the translucent background, and the rest stack as 1px underlines in that order. The server exposes the list as `tag_colors` from `/api/ui-config` and falls back to the built-in v2 palette when the file is missing or invalid.
 
 The server binds to `127.0.0.1:8080` by default when run directly. The Docker image binds to `0.0.0.0:8080`.
@@ -142,7 +144,7 @@ docker compose down -v
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/` | Vue UI |
-| `GET` | `/api/ui-config` | `page_size`, `preload_pages`, `window_size`, `tag_colors` |
+| `GET` | `/api/ui-config` | `page_size`, `preload_pages`, `window_size`, `tag_colors`, `action_required_tags` |
 | `GET` | `/api/jobs?offset=&limit=` | Window of job summaries |
 | `GET` | `/api/jobs?limit=0` | Metadata only: totals, pending position, latest ID |
 | `GET` | `/api/job/<id>` | Full job text and explicit tags |
@@ -168,11 +170,11 @@ docker compose down -v
 - Jumping outside the loaded window replaces it. Locally edited, unapproved items are carried forward and pinned first.
 - Reload opens the first pending item.
 - The reload glyph in the backlog header explicitly calls `POST /api/next-batch`, then refreshes the window. It is disabled while a request or window load is in flight, and locally edited items are preserved.
-- The UI polls `/api/jobs?limit=0` every five seconds for new batches.
+- The UI polls `/api/jobs?limit=0` every five seconds for new batches. When new items or totals arrive, it refreshes the resident window while preserving the active item and any unsaved edits.
 - Selecting an item refreshes its displayed score through `/api/score/<id>`.
 - Selecting text opens the manual tag toolbar. Available types come from `/api/tag-types` (all stored tasks); custom types are available immediately and persist after reload.
 - Clicking a tag pre-fills “Retype or split” with that tag's current text and moves focus to the input. Identical spans resolve through `tag_color_config.json` priority; internal caret changes and clearing the selection only clear the box, so operator input is replaced only by an explicit tag click.
-- `tags left` is the sum of server `tag_count` values for resident pending jobs.
+- `tags left` is the sum of `action_tag_count` values for resident pending jobs; per-item and document tag totals remain unchanged.
 - Approve, Reject, and Skip are disabled while their request is in flight. Reject is available for queued, reviewing, and approved items; skipped items must be reopened first.
 - A failed upstream webhook leaves the local status and edits unchanged. The existing toast reports the HTTP status and upstream detail so the action can be retried.
 - Approving the final resident item loads the next window automatically. If no work remains, `/api/next-batch` is requested.

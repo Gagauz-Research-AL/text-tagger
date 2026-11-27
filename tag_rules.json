@@ -5,5 +5,10 @@
     "dehyphenised-auto",
     "romanism",
     "hyphenised-reduplication"
+  ],
+  "action_required": [
+    "hyphenised",
+    "romanism",
+    "hyphenated-multi-variant"
   ]
 }

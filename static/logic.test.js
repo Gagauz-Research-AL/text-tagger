@@ -19,6 +19,8 @@ const {
   mergeWindowJobs,
   pageFromInput,
   pendingTagCount,
+  actionTagCount,
+  pendingActionTagCount,
   nextBatchButtonState,
   formatProbability,
 } = require("./logic.js");
@@ -321,7 +323,7 @@ check("undo after candidate reinstates original word", ok.text.slice(22, 25), "m
 check("undo after candidate restores span", [ok.underlines[2].left_pos, ok.underlines[2].right_pos], [22, 25]);
 
 // --- window merge --------------------------------------------------------
-const dirty = makeQueueItem({ id: 1, text: "old one", status: "queued", score: 0.1, tag_count: 2 }, 1);
+const dirty = makeQueueItem({ id: 1, text: "old one", status: "queued", score: 0.1, tag_count: 2, action_tag_count: 1 }, 1);
 dirty.dirty = true;
 dirty.job = { text: "edited one", underlines: [] };
 dirty.history = [{ text: "old one", underlines: [], caret: 0 }];
@@ -332,23 +334,24 @@ const untouched = makeQueueItem({ id: 3, text: "untouched", status: "queued" }, 
 const merged = mergeWindowJobs(
   [dirty, approvedDirty, untouched],
   [
-    { id: 1, text: "server one", status: "queued", score: 0.5, tag_count: 3 },
-    { id: 4, text: "four", status: "skipped", score: null, tag_count: 0 },
+    { id: 1, text: "server one", status: "queued", score: 0.5, tag_count: 3, action_tag_count: 2 },
+    { id: 4, text: "four", status: "skipped", score: null, tag_count: 0, action_tag_count: 0 },
   ],
   10
 );
 check("window merge keeps only dirty pending items", merged.map((item) => item.id), [1, 4]);
 check("window merge marks carried item", merged[0].carried, true);
 check("window merge preserves dirty job state", [merged[0].job.text, merged[0].history.length], ["edited one", 1]);
+check("window merge preserves carried action count", merged[0].action_tag_count, 1);
 check("window merge preserves carried ordinal", merged[0].ordinal, 1);
 check("window merge deduplicates incoming carried item", merged[1].id, 4);
 check("window merge assigns global ordinal", merged[1].ordinal, 12);
-check("window merge stores summary metadata", [merged[1].score, merged[1].tag_count], [null, 0]);
+check("window merge stores summary metadata", [merged[1].score, merged[1].tag_count, merged[1].action_tag_count], [null, 0, 0]);
 
 const freshMerge = mergeWindowJobs([untouched], [{ id: 5, text: "five", status: "queued" }], 0);
 check("window merge drops clean old items", freshMerge.map((item) => item.id), [5]);
 check("window merge fresh item is not carried", freshMerge[0].carried, false);
-check("window merge fresh item defaults", [freshMerge[0].dirty, freshMerge[0].ordinal, freshMerge[0].tag_count, freshMerge[0].submitting], [false, 1, 0, false]);
+check("window merge fresh item defaults", [freshMerge[0].dirty, freshMerge[0].ordinal, freshMerge[0].tag_count, freshMerge[0].action_tag_count, freshMerge[0].submitting], [false, 1, 0, 0, false]);
 
 // --- reject eligibility -------------------------------------------------
 check("reject allows queued items", canRejectStatus("queued"), true);
@@ -375,6 +378,34 @@ const tagItems = [
 ];
 check("tags left sums pending resident jobs", pendingTagCount(tagItems), 3);
 check("tags left handles no items", pendingTagCount([]), 0);
+
+const actionUnderlines = [
+  { type: "Hyphenised" },
+  { type: "romanism" },
+  { type: "proper-term" },
+];
+check("action tag count filters configured types", actionTagCount(
+  actionUnderlines, ["hyphenised", "romanism"]
+), 2);
+check("action tag count handles no configured types", actionTagCount(
+  actionUnderlines, []
+), 0);
+
+const actionItems = [
+  { status: "queued", tag_count: 4, action_tag_count: 2 },
+  { status: "reviewing", tag_count: 3, action_tag_count: 1 },
+  { status: "approved", tag_count: 9, action_tag_count: 7 },
+  { status: "skipped", tag_count: 8, action_tag_count: 6 },
+  { status: "queued", tag_count: 2, action_tag_count: null },
+];
+check("action tags left sums pending resident jobs", pendingActionTagCount(actionItems), 3);
+check("action tags left handles no items", pendingActionTagCount([]), 0);
+
+const queueWithActionCount = makeQueueItem({
+  id: 10, text: "text", status: "queued", tag_count: 5, action_tag_count: 2,
+}, 1);
+check("queue item stores action tag count", queueWithActionCount.action_tag_count, 2);
+check("queue item defaults missing action tag count", makeQueueItem({ id: 11 }, 2).action_tag_count, 0);
 
 // --- fetch next batch button --------------------------------------------
 check("fetch button enabled when idle", nextBatchButtonState(false, false),

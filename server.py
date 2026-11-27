@@ -9,7 +9,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from backlog import JsonBacklogRepository, log_review_failure, task_tags, task_text, utc_now
+from backlog import JsonBacklogRepository, log_review_failure, tags_action_count, task_tags, task_text, utc_now
 
 # Configure Logging
 logging.basicConfig(
@@ -47,6 +47,12 @@ DEFAULT_DROP_TAGS = {
     "hyphenised-reduplication",
 }
 
+DEFAULT_ACTION_REQUIRED_TAGS = {
+    "hyphenised",
+    "romanism",
+    "hyphenated-multi-variant",
+}
+
 DEFAULT_TAG_COLORS = [
     {"tag": "romanism", "color": "#dc3545"},
     {"tag": "hyphenised", "color": "#f0ad4e"},
@@ -78,6 +84,21 @@ def load_drop_tags(path):
     return {value.lower() for value in DEFAULT_DROP_TAGS}
 
 
+def load_action_required_tags(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            rules = json.load(f)
+        values = rules.get("action_required") if isinstance(rules, dict) else None
+        if not isinstance(values, list):
+            raise ValueError("action_required must be a list")
+        return {str(value).strip().lower() for value in values if str(value).strip()}
+    except FileNotFoundError:
+        logger.warning("Tag rules file not found: %s; using action defaults", path)
+    except Exception as e:
+        logger.warning("Invalid tag rules file %s: %s; using action defaults", path, e)
+    return {value.lower() for value in DEFAULT_ACTION_REQUIRED_TAGS}
+
+
 def load_tag_colors(path):
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -107,6 +128,9 @@ def load_tag_colors(path):
 
 DROP_TAGS = load_drop_tags(TAG_RULES_FILE)
 logger.info("Tag drop rules: %s", ", ".join(sorted(DROP_TAGS)))
+
+ACTION_REQUIRED_TAGS = load_action_required_tags(TAG_RULES_FILE)
+logger.info("Action-required tags: %s", ", ".join(sorted(ACTION_REQUIRED_TAGS)))
 
 TAG_COLORS = load_tag_colors(TAG_COLOR_CONFIG_FILE)
 logger.info("Tag colors: %s", ", ".join(f"{entry['tag']}={entry['color']}" for entry in TAG_COLORS))
@@ -289,6 +313,7 @@ class Handler(BaseHTTPRequestHandler):
                 "preload_pages": PRELOAD_PAGES,
                 "window_size": WINDOW_SIZE,
                 "tag_colors": TAG_COLORS,
+                "action_required_tags": sorted(ACTION_REQUIRED_TAGS),
             })
         elif path == "/api/tag-types":
             self._json(200, {"tag_types": repo.get_known_tag_types()})
@@ -310,7 +335,9 @@ class Handler(BaseHTTPRequestHandler):
                 offset = 0
                 limit = None
 
-            jobs, total, first_pending_offset, latest_id = repo.get_jobs_window(offset, limit)
+            jobs, total, first_pending_offset, latest_id = repo.get_jobs_window(
+                offset, limit, ACTION_REQUIRED_TAGS,
+            )
             total_pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
             first_pending_page = (
                 None if first_pending_offset is None
@@ -503,6 +530,9 @@ class Handler(BaseHTTPRequestHandler):
                     "id": int(parts[2]) if parts[2].isdigit() else parts[2],
                     "tags": normalized,
                     "tag_count": len(normalized),
+                    "action_tag_count": tags_action_count(
+                        normalized, ACTION_REQUIRED_TAGS,
+                    ),
                 })
                 return
 

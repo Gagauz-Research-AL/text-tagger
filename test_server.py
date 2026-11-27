@@ -99,6 +99,15 @@ class ServerEndpointsTest(unittest.TestCase):
         )
         self.assertEqual(body["tag_colors"][0], {"tag": "romanism", "color": "#dc3545"})
 
+    def test_ui_config_endpoint_exposes_action_required_tags(self):
+        status, body = self.request("GET", "/api/ui-config")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            body["action_required_tags"],
+            sorted(server.ACTION_REQUIRED_TAGS),
+        )
+
     def test_load_tag_colors_reads_ordered_list(self):
         path = Path(self.tmp.name) / "tag_color_config.json"
         expected = [
@@ -229,6 +238,22 @@ class ServerEndpointsTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body["jobs"][0]["score"], 0.75)
         self.assertEqual(body["jobs"][0]["tag_count"], 1)
+        self.assertEqual(body["jobs"][0]["action_tag_count"], 0)
+
+    def test_jobs_expose_action_required_tag_count(self):
+        task = make_task(text="Hello world today", sentence_index=1)
+        task["data"]["tags"] = [
+            {"left_pos": 0, "right_pos": 5, "type": "hyphenised"},
+            {"left_pos": 6, "right_pos": 11, "type": "proper-term"},
+            {"left_pos": 12, "right_pos": 17, "type": "romanism"},
+        ]
+        self.request("POST", "/api/projects/1/import", [task])
+
+        status, body = self.request("GET", "/api/jobs")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body["jobs"][0]["tag_count"], 3)
+        self.assertEqual(body["jobs"][0]["action_tag_count"], 2)
 
     def test_job_uses_only_explicit_tags(self):
         tagged = make_task(text="Hello world", sentence_index=1)
@@ -433,6 +458,33 @@ class ServerEndpointsTest(unittest.TestCase):
             },
         )
 
+    def test_load_action_required_tags_reads_config_and_lowercases(self):
+        path = Path(self.tmp.name) / "tag_rules.json"
+        path.write_text(json.dumps({
+            "action_required": ["Hyphenised", "romanism", ""],
+        }), encoding="utf-8")
+
+        self.assertEqual(
+            server.load_action_required_tags(path),
+            {"hyphenised", "romanism"},
+        )
+
+    def test_load_action_required_tags_falls_back_on_missing_or_invalid_file(self):
+        missing = Path(self.tmp.name) / "missing.json"
+        with self.assertLogs("proxy", level="WARNING"):
+            self.assertEqual(
+                server.load_action_required_tags(missing),
+                server.DEFAULT_ACTION_REQUIRED_TAGS,
+            )
+
+        invalid = Path(self.tmp.name) / "invalid.json"
+        invalid.write_text(json.dumps({"action_required": "hyphenised"}), encoding="utf-8")
+        with self.assertLogs("proxy", level="WARNING"):
+            self.assertEqual(
+                server.load_action_required_tags(invalid),
+                server.DEFAULT_ACTION_REQUIRED_TAGS,
+            )
+
     def test_tag_types_endpoint_includes_pending_and_approved_types(self):
         tagged = make_task(text="Hello world", sentence_index=1)
         tagged["data"]["tags"] = [{"left_pos": 0, "right_pos": 5, "type": "approved-type"}]
@@ -540,6 +592,20 @@ class ServerEndpointsTest(unittest.TestCase):
         status, jobs = self.request("GET", "/api/jobs?offset=0&limit=1")
         self.assertEqual(status, 200)
         self.assertEqual(jobs["jobs"][0]["tag_count"], 1)
+
+    def test_job_tags_endpoint_returns_action_tag_count(self):
+        self.request("POST", "/api/projects/1/import", [make_task(text="Hello world")])
+
+        status, body = self.request("POST", "/api/job/1/tags", {
+            "tags": [
+                {"left_pos": 0, "right_pos": 5, "type": "hyphenised"},
+                {"left_pos": 6, "right_pos": 11, "type": "manual"},
+            ],
+        })
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body["tag_count"], 2)
+        self.assertEqual(body["action_tag_count"], 1)
 
     def test_result_webhook_includes_explicit_tags(self):
         self.request("POST", "/api/projects/1/import", [make_task(text="Hello world")])

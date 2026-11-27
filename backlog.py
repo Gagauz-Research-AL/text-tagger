@@ -134,6 +134,24 @@ def task_tag_count(task):
     return len(task_tags(task))
 
 
+def tags_action_count(tags, action_tags):
+    wanted = {
+        str(value).strip().lower()
+        for value in (action_tags or [])
+        if str(value).strip()
+    }
+    if not wanted:
+        return 0
+    return sum(
+        1 for tag in (tags or [])
+        if str(tag.get("type", "")).strip().lower() in wanted
+    )
+
+
+def task_action_tag_count(task, action_tags):
+    return tags_action_count(task_tags(task), action_tags)
+
+
 class JsonBacklogRepository:
     SCHEMA_VERSION = 2
 
@@ -367,19 +385,20 @@ class JsonBacklogRepository:
         return [task for _, task in sorted(self.data["tasks"].items(), key=sort_key)]
 
     @staticmethod
-    def _job_summary(task):
+    def _job_summary(task, action_required_tags=None):
         return {
             "id": task["id"],
             "status": task.get("status", "queued"),
             "text": task_text(task),
             "score": task_score(task),
             "tag_count": task_tag_count(task),
+            "action_tag_count": task_action_tag_count(task, action_required_tags),
         }
 
-    def get_jobs(self):
-        return self.get_jobs_window(0, None)[0]
+    def get_jobs(self, action_required_tags=None):
+        return self.get_jobs_window(0, None, action_required_tags)[0]
 
-    def get_jobs_window(self, offset, limit):
+    def get_jobs_window(self, offset, limit, action_required_tags=None):
         with self.lock:
             tasks = self._sorted_tasks()
             total = len(tasks)
@@ -404,7 +423,7 @@ class JsonBacklogRepository:
                     continue
 
             return (
-                [self._job_summary(task) for task in selected],
+                [self._job_summary(task, action_required_tags) for task in selected],
                 total,
                 first_pending_offset,
                 latest_id,

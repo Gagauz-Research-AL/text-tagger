@@ -343,6 +343,7 @@ function makeQueueItem(raw, ordinal) {
     retypeText: "",
     score: typeof raw.score === "number" ? raw.score : null,
     tag_count: typeof raw.tag_count === "number" ? raw.tag_count : 0,
+    action_tag_count: typeof raw.action_tag_count === "number" ? raw.action_tag_count : 0,
     ordinal,
     dirty: false,
     carried: false,
@@ -364,6 +365,27 @@ function pendingTagCount(items) {
   return (items || []).reduce((sum, item) => {
     if (item.status === "approved" || item.status === "skipped") return sum;
     const count = Number(item.tag_count);
+    return sum + (Number.isFinite(count) && count > 0 ? count : 0);
+  }, 0);
+}
+
+function actionTagCount(underlines, actionTags) {
+  const wanted = new Set(
+    (actionTags || [])
+      .map((tag) => String(tag).trim().toLowerCase())
+      .filter(Boolean)
+  );
+  if (!wanted.size) return 0;
+  return (underlines || []).reduce((sum, underline) => {
+    const type = String(underline && underline.type || "").trim().toLowerCase();
+    return sum + (wanted.has(type) ? 1 : 0);
+  }, 0);
+}
+
+function pendingActionTagCount(items) {
+  return (items || []).reduce((sum, item) => {
+    if (item.status === "approved" || item.status === "skipped") return sum;
+    const count = Number(item.action_tag_count);
     return sum + (Number.isFinite(count) && count > 0 ? count : 0);
   }, 0);
 }
@@ -424,6 +446,8 @@ if (typeof module !== "undefined") {
     mergeWindowJobs,
     pageFromInput,
     pendingTagCount,
+    actionTagCount,
+    pendingActionTagCount,
     nextBatchButtonState,
     formatProbability,
   };

@@ -8,6 +8,7 @@ from backlog import (
     log_review_failure,
     make_source_key,
     review_text_preview,
+    task_action_tag_count,
     task_tag_count,
     task_tags,
     task_text,
@@ -288,6 +289,37 @@ class BacklogRepositoryTest(unittest.TestCase):
         self.assertEqual(tags[1]["original"], "world")
         self.assertEqual(tags[1]["candidates"], ["earth", "planet"])
         self.assertEqual(task_tag_count(stored), 2)
+
+    def test_action_tag_count_filters_configured_types(self):
+        task = make_task(text="Hello world today", tags=[
+            {"left_pos": 0, "right_pos": 5, "type": "Hyphenised"},
+            {"left_pos": 6, "right_pos": 11, "type": "romanism"},
+            {"left_pos": 12, "right_pos": 17, "type": "proper-term"},
+        ])
+        self.repo.add_tasks([task])
+        stored = self.repo.get_job(1)
+
+        self.assertEqual(task_tag_count(stored), 3)
+        self.assertEqual(
+            task_action_tag_count(stored, {"hyphenised", "romanism"}),
+            2,
+        )
+        self.assertEqual(
+            task_action_tag_count(stored, {"hyphenated-multi-variant"}),
+            0,
+        )
+
+    def test_job_summary_includes_total_and_action_tag_counts(self):
+        task = make_task(text="Hello world today", tags=[
+            {"left_pos": 0, "right_pos": 5, "type": "hyphenised"},
+            {"left_pos": 6, "right_pos": 11, "type": "proper-term"},
+        ])
+        self.repo.add_tasks([task])
+
+        jobs = self.repo.get_jobs({"hyphenised", "romanism"})
+
+        self.assertEqual(jobs[0]["tag_count"], 2)
+        self.assertEqual(jobs[0]["action_tag_count"], 1)
 
     def test_task_tags_can_use_corrected_text_for_offsets(self):
         raw = "Bolivi-ya, Burkina-Faso, Gvine-ya, Nika-ragua, Şri-Lanka"
