@@ -260,7 +260,10 @@ class ServerEndpointsTest(unittest.TestCase):
         self.assertEqual(body["pushed"], 1)
         self.assertEqual(body["message"], "No undispatched sentences remaining")
         self.assertEqual(proxy.call_count, 2)
-        self.assertEqual(proxy.call_args_list[0].args, ("/push", "POST", {}))
+        self.assertEqual(
+            proxy.call_args_list[0].args,
+            ("/push", "POST", {"project": "1"}),
+        )
 
     def test_next_batch_reports_upstream_error(self):
         with patch.object(
@@ -628,7 +631,7 @@ class ServerEndpointsTest(unittest.TestCase):
         self.assertTrue(lines[0].startswith("Submitting... [status=failed;"))
         self.assertIn("reason='ranker webhook failed: 500'", lines[0])
 
-    def test_skip_webhook_failure_logs_failed_action(self):
+    def test_skip_webhook_failure_leaves_status_unchanged(self):
         self.request("POST", "/api/projects/1/import", [make_task()])
 
         with patch.object(server, "proxy_request", return_value=(500, {"error": "down"})):
@@ -637,9 +640,11 @@ class ServerEndpointsTest(unittest.TestCase):
                     "POST", "/api/skip", {"id": 1, "action": "reject"},
                 )
 
-        self.assertEqual(status, 200)
-        self.assertEqual(body["status"], "skipped")
-        self.assertEqual(server.repo.get_job(1)["status"], "skipped")
+        self.assertEqual(status, 500)
+        self.assertEqual(body["status"], "error")
+        self.assertEqual(body["ranker_status"], 500)
+        self.assertEqual(body["detail"], {"error": "down"})
+        self.assertEqual(server.repo.get_job(1)["status"], "queued")
         lines = [
             record.getMessage() for record in captured.records
             if "status=failed" in record.getMessage()
@@ -647,6 +652,43 @@ class ServerEndpointsTest(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].startswith("Submitting... [status=failed;"))
         self.assertIn("reason='ranker rejection webhook failed: 500'", lines[0])
+
+    def test_reject_approved_item_updates_status_after_webhook_succeeds(self):
+        self.request("POST", "/api/projects/1/import", [make_task()])
+        server.repo.update_status(1, "approved")
+        captured = {}
+
+        def fake_proxy(path, method="GET", data=None, timeout=5):
+            captured["path"] = path
+            captured["payload"] = data
+            return 200, {"result": "ok"}
+
+        with patch.object(server, "proxy_request", side_effect=fake_proxy):
+            status, body = self.request(
+                "POST", "/api/skip", {"id": 1, "action": "reject"},
+            )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body["status"], "skipped")
+        self.assertEqual(captured["path"], "/webhook")
+        self.assertEqual(
+            captured["payload"]["annotation"]["result"][0]["value"]["choices"],
+            ["Rejected"],
+        )
+        self.assertEqual(server.repo.get_job(1)["status"], "skipped")
+
+    def test_reject_approved_webhook_failure_keeps_approved_status(self):
+        self.request("POST", "/api/projects/1/import", [make_task()])
+        server.repo.update_status(1, "approved")
+
+        with patch.object(server, "proxy_request", return_value=(500, {"error": "down"})):
+            status, body = self.request(
+                "POST", "/api/skip", {"id": 1, "action": "reject"},
+            )
+
+        self.assertEqual(status, 500)
+        self.assertEqual(body["status"], "error")
+        self.assertEqual(server.repo.get_job(1)["status"], "approved")
 
     def test_reopen_missing_job_logs_failure(self):
         with self.assertLogs("backlog", level="INFO") as captured:

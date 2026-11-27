@@ -441,7 +441,9 @@ class Handler(BaseHTTPRequestHandler):
                 pushed = 0
                 message = ""
                 for _ in range(WINDOW_SIZE):
-                    code, response = proxy_request("/push", "POST", {})
+                    code, response = proxy_request(
+                        "/push", "POST", {"project": PROJECT_ID},
+                    )
                     if code != 200 or not isinstance(response, dict):
                         message = f"ranker push failed with status {code}"
                         break
@@ -549,37 +551,53 @@ class Handler(BaseHTTPRequestHandler):
 
             if path in ("/api/unapprove", "/api/reopen", "/api/skip"):
                 job_id = raw.get("id")
-                status = "skipped" if path == "/api/skip" else "queued"
                 if path == "/api/skip":
                     action = "rejected" if raw.get("action") == "reject" else "skipped"
-                elif path == "/api/unapprove":
-                    action = "unapproved"
-                else:
-                    action = "reopened"
-                log_status = "rejected" if action == "rejected" else None
-                if not repo.update_status(job_id, status, log_status=log_status):
+                    job = repo.get_job(job_id)
+                    if not job:
+                        log_review_failure(
+                            action, job_id=job_id, reason="job not found",
+                        )
+                        self._json(404, {"error": "job not found"})
+                        return
+
+                    code, response = proxy_request(
+                        "/webhook", "POST", build_rejection_payload(job), timeout=2,
+                    )
+                    if not (200 <= code < 300):
+                        logger.warning(
+                            "Ranker rejection webhook failed for job %s: %s %s",
+                            job_id, code, response,
+                        )
+                        log_review_failure(
+                            action,
+                            task=job,
+                            reason=f"ranker rejection webhook failed: {code}",
+                        )
+                        self._json(code if code >= 400 else 502, {
+                            "status": "error",
+                            "id": job_id,
+                            "ranker_status": code,
+                            "detail": response,
+                        })
+                        return
+
+                    repo.update_status(
+                        job_id,
+                        "skipped",
+                        log_status="rejected" if action == "rejected" else None,
+                    )
+                    self._json(200, {"status": "skipped", "id": job_id})
+                    return
+
+                action = "unapproved" if path == "/api/unapprove" else "reopened"
+                if not repo.update_status(job_id, "queued"):
                     log_review_failure(
                         action, job_id=job_id, reason="job not found",
                     )
                     self._json(404, {"error": "job not found"})
                     return
-                if path == "/api/skip":
-                    job = repo.get_job(job_id)
-                    if job:
-                        code, response = proxy_request(
-                            "/webhook", "POST", build_rejection_payload(job), timeout=2,
-                        )
-                        if not (200 <= code < 300):
-                            logger.warning(
-                                "Ranker rejection webhook failed for job %s: %s %s",
-                                job_id, code, response,
-                            )
-                            log_review_failure(
-                                action,
-                                task=job,
-                                reason=f"ranker rejection webhook failed: {code}",
-                            )
-                self._json(200, {"status": "queued" if status == "queued" else "skipped", "id": job_id})
+                self._json(200, {"status": "queued", "id": job_id})
                 return
 
             logger.warning(f"Unhandled POST path: {path}")

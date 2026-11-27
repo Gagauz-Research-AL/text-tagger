@@ -155,7 +155,7 @@ docker compose down -v
 | `POST` | `/api/result` | Approve, persist final text/tags, send webhook |
 | `POST` | `/api/unapprove` | Return approved job to `queued` |
 | `POST` | `/api/reopen` | Return rejected job to `queued` |
-| `POST` | `/api/skip` | Reject job and notify upstream best-effort |
+| `POST` | `/api/skip` | Reject or skip a job after the upstream webhook succeeds |
 | `POST` | `/api/next-batch` | Ask upstream for more sentences |
 | `POST` | `/api/token/refresh` | Static token-refresh stub |
 
@@ -173,6 +173,8 @@ docker compose down -v
 - Selecting text opens the manual tag toolbar. Available types come from `/api/tag-types` (all stored tasks); custom types are available immediately and persist after reload.
 - Clicking a tag pre-fills “Retype or split” with that tag's current text and moves focus to the input. Identical spans resolve through `tag_color_config.json` priority; internal caret changes and clearing the selection only clear the box, so operator input is replaced only by an explicit tag click.
 - `tags left` is the sum of server `tag_count` values for resident pending jobs.
+- Approve, Reject, and Skip are disabled while their request is in flight. Reject is available for queued, reviewing, and approved items; skipped items must be reopened first.
+- A failed upstream webhook leaves the local status and edits unchanged. The existing toast reports the HTTP status and upstream detail so the action can be retried.
 - Approving the final resident item loads the next window automatically. If no work remains, `/api/next-batch` is requested.
 
 ### Review logging
@@ -192,8 +194,9 @@ Actions are `Importing...`, `Submitting...`, `Unapproving...`, `Skipping...`,
 and `Reopening...`; the corresponding status values are `imported`, `approved`,
 `rejected`, `unapproved`, `skipped`, and `reopened`.
 Reject is logged as `Submitting... [status=rejected]`; Skip is logged as
-`Skipping... [status=skipped]`. Both still persist as the internal status
-`skipped`.
+`Skipping... [status=skipped]`. Both persist as the internal status `skipped`
+only after the upstream webhook returns 2xx; a NACK leaves the previous status
+unchanged.
 Action failures are logged with `status=failed` and a `reason` field, including
 missing jobs, invalid approval requests, and failed upstream webhook calls.
 The text preview is capped at 20 characters with `...` appended only when it is
@@ -214,7 +217,7 @@ Basic payloads sent upstream:
 - Approval: curated final text plus `task.data.tags` and `annotation.tags`.
 - Rejection: `status` choice `Rejected`, without tags.
 - Score refresh: `POST /predict` with `tasks[].data.raw_text`.
-- Batch request: repeated `POST /push` calls until the client window is refilled or the upstream queue is exhausted.
+- Batch request: repeated `POST /push` calls with `{"project": "1"}` until the client window is refilled or the upstream queue is exhausted. If the ranker missed startup setup, its `/push` handler initializes the project from this ID automatically.
 
 The proxy does not require the upstream service to understand tag metadata. Unsupported fields may be ignored upstream.
 

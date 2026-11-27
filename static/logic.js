@@ -346,7 +346,12 @@ function makeQueueItem(raw, ordinal) {
     ordinal,
     dirty: false,
     carried: false,
+    submitting: false,
   };
+}
+
+function canRejectStatus(status) {
+  return status !== "skipped";
 }
 
 function formatProbability(score) {
@@ -415,6 +420,7 @@ if (typeof module !== "undefined") {
     normalizeSelectionRange,
     addTagType,
     makeQueueItem,
+    canRejectStatus,
     mergeWindowJobs,
     pageFromInput,
     pendingTagCount,

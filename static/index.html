@@ -615,6 +615,7 @@
     text-decoration: none;
   }
   .queue-action:hover { color: var(--ink); }
+  .queue-action:disabled { opacity: 0.38; cursor: not-allowed; }
   .queue-action.skip-action:hover { color: var(--bad); }
   .queue-action.unapprove-action:hover { color: var(--warn); }
   .backlog-foot {
@@ -1376,9 +1377,9 @@
                   <i></i>{{ statusLabel(item.status) }}
                 </span>
                 <div class="backlog-actions">
-                  <button v-if="item.status === 'approved'" class="queue-action unapprove-action" @click="unapproveItem(item)">Unapprove</button>
-                  <button v-else-if="item.status === 'skipped'" class="queue-action" @click="reopenItem(item)">Reopen</button>
-                  <button v-else class="queue-action skip-action" @click="skipItem(item)">Skip</button>
+                  <button v-if="item.status === 'approved'" class="queue-action unapprove-action" :disabled="item.submitting" @click="unapproveItem(item)">Unapprove</button>
+                  <button v-else-if="item.status === 'skipped'" class="queue-action" :disabled="item.submitting" @click="reopenItem(item)">Reopen</button>
+                  <button v-else class="queue-action skip-action" :disabled="item.submitting" @click="skipItem(item)">Skip</button>
                 </div>
               </li>
             </ul>
@@ -1650,12 +1651,12 @@ createApp({
       return !!this.job;
     },
     canApprove() {
-      return !!this.activeItem && !!this.job;
+      return !!this.activeItem && !!this.job && !this.activeItem.submitting;
     },
     canReject() {
       return !!this.activeItem && !!this.job
-        && this.activeItem.status !== "approved"
-        && this.activeItem.status !== "skipped";
+        && !this.activeItem.submitting
+        && canRejectStatus(this.activeItem.status);
     }
   },
   methods: {
@@ -2275,18 +2276,38 @@ createApp({
       this.loadItem(item);
     },
     async skipItem(item, action = "skip") {
-      if (item.status === "approved") return;
+      if (!item || item.submitting) return;
+      if (action !== "reject" && item.status === "approved") return;
       const id = item.id;
-      item.status = "skipped";
-      item.dirty = false;
+      item.submitting = true;
 
       try {
-        await fetch("/api/skip", {
+        const res = await fetch("/api/skip", {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ id, action }),
         });
+        if (!res.ok) {
+          let detail = "";
+          try {
+            const data = await res.json();
+            if (data && data.detail !== undefined) {
+              detail = ": " + (typeof data.detail === "string"
+                ? data.detail
+                : JSON.stringify(data.detail));
+            }
+          } catch (parseError) {
+            detail = "";
+          }
+          throw new Error("HTTP " + res.status + detail);
+        }
+        item.status = "skipped";
+        item.dirty = false;
       } catch (e) {
-        console.error("skip log failed", e);
+        this.toast = (action === "reject" ? "failed to reject: " : "failed to skip: ") + e;
+        setTimeout(() => (this.toast = ""), 5000);
+        return;
+      } finally {
+        item.submitting = false;
       }
 
       if (this.activeId === id) {
@@ -2294,7 +2315,7 @@ createApp({
       }
     },
     async reopenItem(item) {
-      if (item.status !== "skipped") return;
+      if (item.status !== "skipped" || item.submitting) return;
       try {
         const res = await fetch("/api/reopen", {
           method: "POST", headers: { "Content-Type": "application/json" },
@@ -2309,7 +2330,7 @@ createApp({
       }
     },
     async unapproveItem(item) {
-      if (item.status !== "approved") return;
+      if (item.status !== "approved" || item.submitting) return;
       try {
         const res = await fetch("/api/unapprove", {
           method: "POST", headers: { "Content-Type": "application/json" },
@@ -2460,6 +2481,7 @@ createApp({
         candidates: u.candidates.slice(),
       }));
       item.tag_count = tags.length;
+      item.submitting = true;
       this.saveActive();
       try {
         const res = await fetch("/api/result", {
@@ -2469,11 +2491,13 @@ createApp({
         if (!res.ok) throw new Error("HTTP " + res.status);
         item.status = "approved";
         item.dirty = false;
+        item.submitting = false;
         this.loadTagTypes();
         this.toast = "approved · " + item.id;
         setTimeout(() => (this.toast = ""), 3000);
         this.advance();
       } catch (e) {
+        item.submitting = false;
         this.toast = "failed to save: " + e;
         setTimeout(() => (this.toast = ""), 5000);
       }

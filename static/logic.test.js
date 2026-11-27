@@ -15,6 +15,7 @@ const {
   normalizeSelectionRange,
   addTagType,
   makeQueueItem,
+  canRejectStatus,
   mergeWindowJobs,
   pageFromInput,
   pendingTagCount,
@@ -347,7 +348,13 @@ check("window merge stores summary metadata", [merged[1].score, merged[1].tag_co
 const freshMerge = mergeWindowJobs([untouched], [{ id: 5, text: "five", status: "queued" }], 0);
 check("window merge drops clean old items", freshMerge.map((item) => item.id), [5]);
 check("window merge fresh item is not carried", freshMerge[0].carried, false);
-check("window merge fresh item defaults", [freshMerge[0].dirty, freshMerge[0].ordinal, freshMerge[0].tag_count], [false, 1, 0]);
+check("window merge fresh item defaults", [freshMerge[0].dirty, freshMerge[0].ordinal, freshMerge[0].tag_count, freshMerge[0].submitting], [false, 1, 0, false]);
+
+// --- reject eligibility -------------------------------------------------
+check("reject allows queued items", canRejectStatus("queued"), true);
+check("reject allows reviewing items", canRejectStatus("reviewing"), true);
+check("reject allows approved items", canRejectStatus("approved"), true);
+check("reject blocks skipped items", canRejectStatus("skipped"), false);
 
 // --- probability ---------------------------------------------------------
 check("probability formats real ranker score", formatProbability(0.03896828860423509), "4%");
