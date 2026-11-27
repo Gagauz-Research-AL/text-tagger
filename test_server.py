@@ -560,6 +560,79 @@ class ServerEndpointsTest(unittest.TestCase):
         self.assertEqual(captured["payload"]["annotation"]["tags"][0]["type"], "manual")
         self.assertEqual(server.repo.get_job(1)["data"]["tags"][0]["type"], "manual")
 
+    def test_result_uses_final_text_for_tag_normalization(self):
+        raw = "Bolivi-ya, Burkina-Faso, Gvine-ya, Nika-ragua, Şri-Lanka"
+        corrected = "Boliviya, Burkina-Faso, Gvineya, Nikaragua, Şri-Lanka"
+        tags = []
+        for word in ("Burkina-Faso", "Şri-Lanka"):
+            left = corrected.index(word)
+            tags.append({
+                "left_pos": left,
+                "right_pos": left + len(word),
+                "type": "proper-term",
+                "candidates": [],
+            })
+        self.request("POST", "/api/projects/1/import", [make_task(text=raw)])
+        captured = {}
+
+        def fake_proxy(path, method="GET", data=None):
+            captured["payload"] = data
+            return 200, {"result": "ok"}
+
+        with patch.object(server, "proxy_request", side_effect=fake_proxy):
+            status, _ = self.request("POST", "/api/result", {
+                "id": 1,
+                "text": corrected,
+                "tags": tags,
+            })
+
+        self.assertEqual(status, 200)
+        payload = captured["payload"]
+        self.assertEqual(payload["task"]["data"]["raw_text"], raw)
+        self.assertEqual(
+            payload["annotation"]["result"][0]["value"]["text"],
+            [corrected],
+        )
+        for tags_value in (
+            payload["task"]["data"]["tags"],
+            payload["annotation"]["tags"],
+            server.repo.get_job(1)["data"]["tags"],
+        ):
+            self.assertEqual(
+                [tag["original"] for tag in tags_value],
+                ["Burkina-Faso", "Şri-Lanka"],
+            )
+
+    def test_result_keeps_tag_when_final_text_is_longer_than_raw(self):
+        raw = "AAA BBB"
+        corrected = "AAA long insertion BBB"
+        left = corrected.index("BBB")
+        tags = [{
+            "left_pos": left,
+            "right_pos": left + 3,
+            "type": "manual",
+            "candidates": [],
+        }]
+        self.request("POST", "/api/projects/1/import", [make_task(text=raw)])
+        captured = {}
+
+        def fake_proxy(path, method="GET", data=None):
+            captured["payload"] = data
+            return 200, {"result": "ok"}
+
+        with patch.object(server, "proxy_request", side_effect=fake_proxy):
+            status, _ = self.request("POST", "/api/result", {
+                "id": 1,
+                "text": corrected,
+                "tags": tags,
+            })
+
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            [tag["original"] for tag in captured["payload"]["annotation"]["tags"]],
+            ["BBB"],
+        )
+
     def test_result_preserves_overlapping_tags_in_storage_and_webhook(self):
         self.request("POST", "/api/projects/1/import", [make_task(text="Hello world")])
         captured = {}

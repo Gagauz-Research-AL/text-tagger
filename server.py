@@ -159,9 +159,9 @@ def proxy_request(path, method="GET", data=None, timeout=5):
         return 500, {"error": str(e)}
 
 
-def tags_for_ranker(job):
+def tags_for_ranker(job, text=None):
     return [
-        tag for tag in task_tags(job)
+        tag for tag in task_tags(job, text=text)
         if str(tag.get("type", "")).strip().lower() not in DROP_TAGS
     ]
 
@@ -172,7 +172,7 @@ def build_webhook_payload(job, final_text):
     except (TypeError, ValueError):
         task_id = job["id"]
 
-    tags = tags_for_ranker(job)
+    tags = tags_for_ranker(job, text=final_text)
     data = dict(job.get("data") or {})
     data["tags"] = tags
     if "underlines" in data:
@@ -528,7 +528,7 @@ class Handler(BaseHTTPRequestHandler):
 
                 tags = raw.get("tags")
                 if isinstance(tags, list):
-                    repo.update_tags(job_id, tags)
+                    repo.update_tags(job_id, tags, text=final_text)
                     job = repo.get_job(job_id)
 
                 code, resp = proxy_request("/webhook", "POST", build_webhook_payload(job, final_text))

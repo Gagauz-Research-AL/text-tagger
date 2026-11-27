@@ -99,13 +99,13 @@ def _tag_offset(value):
         return None
 
 
-def task_tags(task):
+def task_tags(task, text=None):
     data = task.get("data") or {}
     raw_tags = data.get("tags") if "tags" in data else data.get("underlines")
     if not isinstance(raw_tags, list):
         return []
 
-    text = task_text(task)
+    text = task_text(task) if text is None else text
     tags = []
     for raw in raw_tags:
         if not isinstance(raw, dict):
@@ -456,7 +456,7 @@ class JsonBacklogRepository:
                         types.add(tag_type)
             return sorted(types, key=str.lower)
 
-    def update_tags(self, job_id, tags):
+    def update_tags(self, job_id, tags, text=None):
         if not isinstance(tags, list):
             return None
         with self.lock:
@@ -467,7 +467,7 @@ class JsonBacklogRepository:
             if not isinstance(data, dict):
                 data = {}
                 task["data"] = data
-            normalized = task_tags({"data": {**data, "tags": tags}})
+            normalized = task_tags({"data": {**data, "tags": tags}}, text=text)
             data["tags"] = normalized
             task["version"] = int(task.get("version", 1)) + 1
             task["updated_at"] = utc_now()

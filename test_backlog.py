@@ -289,6 +289,34 @@ class BacklogRepositoryTest(unittest.TestCase):
         self.assertEqual(tags[1]["candidates"], ["earth", "planet"])
         self.assertEqual(task_tag_count(stored), 2)
 
+    def test_task_tags_can_use_corrected_text_for_offsets(self):
+        raw = "Bolivi-ya, Burkina-Faso, Gvine-ya, Nika-ragua, Şri-Lanka"
+        corrected = "Boliviya, Burkina-Faso, Gvineya, Nikaragua, Şri-Lanka"
+        tags = []
+        for word in ("Burkina-Faso", "Şri-Lanka"):
+            left = corrected.index(word)
+            tags.append({
+                "left_pos": left,
+                "right_pos": left + len(word),
+                "type": "proper-term",
+            })
+
+        normalized = task_tags({"data": {"raw_text": raw, "tags": tags}}, text=corrected)
+
+        self.assertEqual(
+            [tag["original"] for tag in normalized],
+            ["Burkina-Faso", "Şri-Lanka"],
+        )
+        self.assertEqual(normalized[0]["left_pos"], corrected.index("Burkina-Faso"))
+        self.assertEqual(normalized[1]["left_pos"], corrected.index("Şri-Lanka"))
+
+        self.repo.add_tasks([make_task(text=raw)])
+        stored = self.repo.update_tags(1, tags, text=corrected)
+        self.assertEqual(
+            [tag["original"] for tag in stored],
+            ["Burkina-Faso", "Şri-Lanka"],
+        )
+
     def test_invalid_tags_are_ignored_and_overlaps_are_preserved(self):
         task = make_task(text="Hello world", tags=[
             {"left_pos": 0, "right_pos": 5, "type": "b"},
