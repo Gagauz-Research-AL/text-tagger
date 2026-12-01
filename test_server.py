@@ -56,6 +56,10 @@ class ServerEndpointsTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def request(self, method, path, payload=None):
+        status, body, _ = self.request_with_headers(method, path, payload)
+        return status, body
+
+    def request_with_headers(self, method, path, payload=None):
         data = None
         if payload is not None:
             data = json.dumps(payload).encode()
@@ -64,10 +68,14 @@ class ServerEndpointsTest(unittest.TestCase):
             req.add_header("Content-Type", "application/json")
         try:
             with urllib.request.urlopen(req, timeout=5) as response:
-                return response.getcode(), json.loads(response.read().decode())
+                return (
+                    response.getcode(),
+                    json.loads(response.read().decode()),
+                    response.headers,
+                )
         except urllib.error.HTTPError as e:
             body = e.read().decode()
-            return e.code, json.loads(body) if body else {}
+            return e.code, json.loads(body) if body else {}, e.headers
 
     def test_ui_config_endpoint_returns_pagination_settings(self):
         status, body = self.request("GET", "/api/ui-config")
@@ -273,22 +281,45 @@ class ServerEndpointsTest(unittest.TestCase):
         self.assertEqual(tagged_body["underlines"][0]["original"], "Hello")
         self.assertEqual(untagged_body["underlines"], [])
 
-    def test_next_batch_pushes_until_ranker_is_exhausted(self):
-        responses = [
-            (200, {"result": "ok", "message": "Pushed 1 sentence"}),
-            (200, {"result": "ok", "message": "No undispatched sentences remaining"}),
-        ]
-        with patch.object(server, "proxy_request", side_effect=responses) as proxy:
+    def test_next_batch_makes_one_push_call_and_uses_count(self):
+        response = {
+            "result": "ok",
+            "message": "Pushed 5 sentences",
+            "count": 5,
+            "indices": [0, 3, 7, 9, 12],
+            "index": 0,
+            "raw_text": "First.",
+        }
+        with patch.object(
+            server, "proxy_request", return_value=(200, response),
+        ) as proxy:
             status, body = self.request("POST", "/api/next-batch")
 
         self.assertEqual(status, 200)
-        self.assertEqual(body["pushed"], 1)
-        self.assertEqual(body["message"], "No undispatched sentences remaining")
-        self.assertEqual(proxy.call_count, 2)
+        self.assertEqual(body["pushed"], 5)
+        self.assertEqual(body["message"], "Pushed 5 sentences")
+        self.assertEqual(proxy.call_count, 1)
         self.assertEqual(
-            proxy.call_args_list[0].args,
+            proxy.call_args.args,
             ("/push", "POST", {"project": "1"}),
         )
+
+    def test_next_batch_reports_exhausted_queue(self):
+        response = {
+            "result": "ok",
+            "message": "No undispatched sentences remaining",
+        }
+        with patch.object(
+            server, "proxy_request", return_value=(200, response),
+        ) as proxy:
+            status, body = self.request("POST", "/api/next-batch")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body["pushed"], 0)
+        self.assertEqual(
+            body["message"], "No undispatched sentences remaining",
+        )
+        self.assertEqual(proxy.call_count, 1)
 
     def test_next_batch_reports_upstream_error(self):
         with patch.object(
@@ -303,18 +334,99 @@ class ServerEndpointsTest(unittest.TestCase):
         self.assertEqual(body["message"], "ranker push failed with status 502")
         self.assertEqual(proxy.call_count, 1)
 
-    def test_next_batch_stops_at_window_size(self):
-        with patch.object(server, "WINDOW_SIZE", 2):
-            with patch.object(
-                server,
-                "proxy_request",
-                return_value=(200, {"result": "ok", "message": "Pushed 1 sentence"}),
-            ) as proxy:
-                status, body = self.request("POST", "/api/next-batch")
+    def test_export_proxies_to_project_scoped_ranker_endpoint(self):
+        entries = [{"original": "First."}, {"original": "Second."}]
+        response = {
+            "result": "ok",
+            "project": "Default",
+            "path": "/data/manual_tagged_corpus.json",
+            "filename": "manual_tagged_corpus.json",
+            "count": 2,
+            "entries": entries,
+        }
+        with patch.object(
+            server, "proxy_request", return_value=(200, response),
+        ) as proxy:
+            status, body, headers = self.request_with_headers(
+                "POST", "/api/export",
+            )
 
         self.assertEqual(status, 200)
-        self.assertEqual(body["pushed"], 2)
-        self.assertEqual(proxy.call_count, 2)
+        self.assertEqual(body, entries)
+        self.assertEqual(
+            headers["Content-Disposition"],
+            'attachment; filename="manual_tagged_corpus.json"',
+        )
+        self.assertEqual(headers["X-Export-Count"], "2")
+        self.assertEqual(
+            proxy.call_args.args,
+            ("/1/export", "POST", {}),
+        )
+        self.assertEqual(proxy.call_args.kwargs, {"timeout": 10})
+
+    def test_export_missing_entries_is_upstream_failure(self):
+        response = {
+            "result": "ok",
+            "project": "Default",
+            "path": "/data/manual_tagged_corpus.json",
+            "count": 1,
+        }
+        with patch.object(
+            server, "proxy_request", return_value=(200, response),
+        ):
+            status, body, _ = self.request_with_headers(
+                "POST", "/api/export",
+            )
+
+        self.assertEqual(status, 502)
+        self.assertEqual(body["status"], "error")
+        self.assertEqual(body["ranker_status"], 502)
+        self.assertEqual(
+            body["detail"]["message"], "ranker export missing entries",
+        )
+
+    def test_export_reports_ranker_failure(self):
+        with patch.object(
+            server,
+            "proxy_request",
+            return_value=(500, {"result": "error", "message": "disk full"}),
+        ):
+            status, body = self.request("POST", "/api/export")
+
+        self.assertEqual(status, 500)
+        self.assertEqual(body["status"], "error")
+        self.assertEqual(body["ranker_status"], 500)
+        self.assertEqual(body["detail"]["message"], "disk full")
+
+    def test_startup_starts_serving_before_setup(self):
+        events = []
+
+        class FakeThread:
+            def __init__(self, target, daemon=None, name=None):
+                self.target = target
+                self.daemon = daemon
+                self.name = name
+
+            def start(self):
+                events.append("thread-start")
+                self.target()
+
+            def join(self, timeout=None):
+                return None
+
+        fake_httpd = type(
+            "FakeHttpd",
+            (),
+            {"serve_forever": lambda self: events.append("serve")},
+        )()
+
+        def setup():
+            events.append("setup")
+
+        with patch.object(server.threading, "Thread", FakeThread):
+            server.serve_then_setup(fake_httpd, setup=setup)
+
+        self.assertEqual(events, ["thread-start", "serve", "setup"])
 
     def test_score_endpoint_refreshes_from_ranker(self):
         self.request("POST", "/api/projects/1/import", [make_task(text="Original text")])

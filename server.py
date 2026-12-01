@@ -289,16 +289,23 @@ def ls_task(task):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _send(self, status, body, ctype="text/plain; charset=utf-8"):
+    def _send(self, status, body, ctype="text/plain; charset=utf-8", headers=None):
         data = body if isinstance(body, bytes) else body.encode()
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(data)
 
-    def _json(self, status, obj):
-        self._send(status, json.dumps(obj), "application/json; charset=utf-8")
+    def _json(self, status, obj, headers=None):
+        self._send(
+            status,
+            json.dumps(obj),
+            "application/json; charset=utf-8",
+            headers=headers,
+        )
 
     def _query(self):
         return urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
@@ -467,21 +474,19 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/next-batch":
                 pushed = 0
                 message = ""
-                for _ in range(WINDOW_SIZE):
-                    code, response = proxy_request(
-                        "/push", "POST", {"project": PROJECT_ID},
-                    )
-                    if code != 200 or not isinstance(response, dict):
-                        message = f"ranker push failed with status {code}"
-                        break
-                    if response.get("result") != "ok":
-                        message = response.get("message") or "ranker push failed"
-                        break
-                    step_message = str(response.get("message", ""))
-                    if "No undispatched" in step_message:
-                        message = step_message
-                        break
-                    pushed += 1
+                code, response = proxy_request(
+                    "/push", "POST", {"project": PROJECT_ID},
+                )
+                if code != 200 or not isinstance(response, dict):
+                    message = f"ranker push failed with status {code}"
+                elif response.get("result") != "ok":
+                    message = response.get("message") or "ranker push failed"
+                else:
+                    count = response.get("count", 0)
+                    if isinstance(count, bool) or not isinstance(count, int):
+                        count = 0
+                    pushed = max(0, count)
+                    message = str(response.get("message", ""))
 
                 _, total, _, _ = repo.get_jobs_window(0, 0)
                 logger.info("Requested next batch: pushed=%d total=%d message=%s", pushed, total, message)
@@ -490,6 +495,44 @@ class Handler(BaseHTTPRequestHandler):
                     "total": total,
                     "message": message or f"pushed {pushed} sentences",
                 })
+                return
+
+            if path == "/api/export":
+                code, response = proxy_request(
+                    f"/{PROJECT_ID}/export", "POST", {}, timeout=10,
+                )
+                entries = response.get("entries") if isinstance(response, dict) else None
+                if 200 <= code < 300 and isinstance(entries, list):
+                    count = response.get("count", len(entries))
+                    filename = response.get(
+                        "filename", "manual_tagged_corpus.json",
+                    )
+                    self._send(
+                        200,
+                        json.dumps(entries, ensure_ascii=False),
+                        "application/json; charset=utf-8",
+                        headers={
+                            "Content-Disposition": (
+                                f'attachment; filename="{filename}"'
+                            ),
+                            "X-Export-Count": str(count),
+                        },
+                    )
+                else:
+                    if 200 <= code < 300:
+                        code = 502
+                        response = {
+                            "result": "error",
+                            "message": "ranker export missing entries",
+                        }
+                    self._json(
+                        code if code >= 400 else 502,
+                        {
+                            "status": "error",
+                            "ranker_status": code,
+                            "detail": response,
+                        },
+                    )
                 return
 
             if path in ("/api/result", "/api/unapprove", "/api/reopen", "/api/skip") and not isinstance(raw, dict):
@@ -649,7 +692,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def trigger_setup():
-    time.sleep(0.2)
     try:
         logger.info(f"Triggering ranker_server setup for project {PROJECT_ID}...")
         code, response = proxy_request("/setup", "POST", {"project": PROJECT_ID}, timeout=30)
@@ -661,6 +703,13 @@ def trigger_setup():
         logger.error(f"Failed to trigger ranker_server setup: {e}")
 
 
+def serve_then_setup(httpd, setup=trigger_setup):
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    setup()
+    return thread
+
+
 def main():
     import argparse
     parser = argparse.ArgumentParser()
@@ -670,11 +719,14 @@ def main():
     server = ThreadingHTTPServer((args.host, args.port), Handler)
 
     print(f"text-tagger UI on http://{args.host}:{args.port} (Proxying to {RANKER_SERVER_URL})", flush=True)
-    threading.Thread(target=trigger_setup, daemon=True).start()
+    thread = serve_then_setup(server)
     try:
-        server.serve_forever()
+        thread.join()
     except KeyboardInterrupt:
         pass
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 if __name__ == "__main__":

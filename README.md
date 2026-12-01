@@ -159,6 +159,7 @@ docker compose down -v
 | `POST` | `/api/reopen` | Return rejected job to `queued` |
 | `POST` | `/api/skip` | Reject or skip a job after the upstream webhook succeeds |
 | `POST` | `/api/next-batch` | Ask upstream for more sentences |
+| `POST` | `/api/export` | Export the upstream manual corpus to JSON |
 | `POST` | `/api/token/refresh` | Static token-refresh stub |
 
 `/api/jobs` without parameters returns all jobs for compatibility. Explicit `limit` values are capped at `WINDOW_SIZE`. `limit=0` is the cheap polling mode used by the UI.
@@ -170,6 +171,7 @@ docker compose down -v
 - Jumping outside the loaded window replaces it. Locally edited, unapproved items are carried forward and pinned first.
 - Reload opens the first pending item.
 - The reload glyph in the backlog header explicitly calls `POST /api/next-batch`, then refreshes the window. It is disabled while a request or window load is in flight, and locally edited items are preserved.
+- The `Export` button calls `/api/export`, downloads `manual_tagged_corpus.json` through the browser, and reports the count from `X-Export-Count` or the upstream failure.
 - The UI polls `/api/jobs?limit=0` every five seconds for new batches. When new items or totals arrive, it refreshes the resident window while preserving the active item and any unsaved edits.
 - Selecting an item refreshes its displayed score through `/api/score/<id>`.
 - Selecting text opens the manual tag toolbar. Available types come from `/api/tag-types` (all stored tasks); custom types are available immediately and persist after reload.
@@ -185,11 +187,11 @@ Text-tagger writes one line for each new imported task, each status transition,
 and each action failure:
 
 ```text
-Importing... [status=imported; job_id=7; file='doc.pdf'; relative_path='nested/doc.pdf'; page=0; sentence=12; text='Ana Sözü bir cümle...']
-Submitting... [status=approved; job_id=7; file='doc.pdf'; relative_path='nested/doc.pdf'; page=0; sentence=12; text='Ana Sözü bir cümle...']
-Submitting... [status=rejected; job_id=7; file='doc.pdf'; relative_path='nested/doc.pdf'; page=0; sentence=12; text='Ana Sözü bir cümle...']
-Skipping... [status=skipped; job_id=7; file='doc.pdf'; relative_path='nested/doc.pdf'; page=0; sentence=12; text='Ana Sözü bir cümle...']
-Submitting... [status=failed; job_id=7; file='doc.pdf'; relative_path='nested/doc.pdf'; page=0; sentence=12; text='Ana Sözü bir cümle...'; reason='ranker webhook failed: 500']
+Importing... [status=imported; job_id=7; file='doc.pdf'; relative_path='nested'; page=0; sentence=12; text='Ana Sözü bir cümle...']
+Submitting... [status=approved; job_id=7; file='doc.pdf'; relative_path='nested'; page=0; sentence=12; text='Ana Sözü bir cümle...']
+Submitting... [status=rejected; job_id=7; file='doc.pdf'; relative_path='nested'; page=0; sentence=12; text='Ana Sözü bir cümle...']
+Skipping... [status=skipped; job_id=7; file='doc.pdf'; relative_path='nested'; page=0; sentence=12; text='Ana Sözü bir cümle...']
+Submitting... [status=failed; job_id=7; file='doc.pdf'; relative_path='nested'; page=0; sentence=12; text='Ana Sözü bir cümle...'; reason='ranker webhook failed: 500']
 ```
 
 Actions are `Importing...`, `Submitting...`, `Unapproving...`, `Skipping...`,
@@ -212,14 +214,18 @@ The upstream service is expected to be reachable at `RANKER_SERVER_URL` and expo
 - Task import into this proxy.
 - `POST /predict` for score refresh.
 - `POST /webhook` for approval/rejection updates.
-- `POST /push` for fetching additional sentences.
+- `POST /push` for fetching one configured batch of sentences.
+- `POST /1/export` for the project-scoped manual corpus export.
+
+At startup, the proxy binds and starts serving before making one `POST /setup`
+call. It does not retry setup or request a separate first batch.
 
 Basic payloads sent upstream:
 
 - Approval: curated final text plus `task.data.tags` and `annotation.tags`.
 - Rejection: `status` choice `Rejected`, without tags.
 - Score refresh: `POST /predict` with `tasks[].data.raw_text`.
-- Batch request: repeated `POST /push` calls with `{"project": "1"}` until the client window is refilled or the upstream queue is exhausted. If the ranker missed startup setup, its `/push` handler initializes the project from this ID automatically.
+- Batch request: one `POST /push` call with `{"project": "1"}`. The ranker dispatches its configured `batch_size` and returns `count`. If the ranker missed startup setup, its `/push` handler initializes the project from this ID automatically.
 
 The proxy does not require the upstream service to understand tag metadata. Unsupported fields may be ignored upstream.
 

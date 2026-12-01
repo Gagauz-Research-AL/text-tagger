@@ -540,6 +540,23 @@
   }
   .backlog-reload:disabled { opacity: 0.38; cursor: not-allowed; }
   .backlog-reload.spinning svg { animation: reload-spin 0.9s linear infinite; }
+  .backlog-export {
+    padding: 5px 10px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--pill);
+    background: transparent;
+    color: var(--ink);
+    font-size: 8px;
+    font-weight: 500;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    cursor: pointer;
+    transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+  }
+  .backlog-export:hover {
+    background: rgba(255, 255, 255, 0.42);
+  }
+  .backlog-export:disabled { opacity: 0.38; cursor: not-allowed; }
   @keyframes reload-spin { to { transform: rotate(360deg); } }
   .backlog-list { list-style: none; margin: 0; padding: 0; }
   .backlog-item {
@@ -1350,6 +1367,13 @@
               <h2 class="label" id="backlog-title">201 &mdash; Backlog</h2>
               <div class="backlog-controls">
                 <span class="backlog-summary">{{pad(pendingCount)}} items <span class="sep">&middot;</span> {{pad(tagsLeft)}} tags left</span>
+                <button type="button" class="backlog-export"
+                        :disabled="exporting"
+                        :aria-busy="exporting ? 'true' : 'false'"
+                        :title="exporting ? 'Exporting manual corpus…' : 'Export manual corpus'"
+                        @click="requestExport">
+                  {{ exporting ? "Exporting…" : "Export" }}
+                </button>
                 <button type="button" class="backlog-reload"
                         :class="{ spinning: requestingBatch }"
                         :disabled="nextBatchButton.disabled"
@@ -1577,7 +1601,7 @@ createApp({
     total: 0, totalPages: 1,
     firstPendingOffset: null, firstPendingPage: null, latestId: 0,
     windowStartPage: 0, windowStartOffset: 0, windowLoading: false,
-    requestingBatch: false, polling: false, pollTimer: null, pollInterval: 5000,
+    requestingBatch: false, exporting: false, polling: false, pollTimer: null, pollInterval: 5000,
     selectionHandler: null, visibilityHandler: null,
     selectionRange: null, newTagType: "", customTagType: "",
     knownTagTypes: [], tagColors: [], actionRequiredTags: [],
@@ -2447,6 +2471,45 @@ createApp({
       } finally {
         this.polling = false;
         this.schedulePoll();
+      }
+    },
+    async requestExport() {
+      if (this.exporting) return;
+      this.exporting = true;
+      try {
+        const res = await fetch("/api/export", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        });
+        if (!res.ok) {
+          let data = {};
+          try {
+            data = await res.json();
+          } catch (parseError) {
+            data = {};
+          }
+          const detail = data && data.detail && data.detail.message
+            ? data.detail.message
+            : (data && data.error) || ("HTTP " + res.status);
+          throw new Error(detail);
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = "manual_tagged_corpus.json";
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        URL.revokeObjectURL(url);
+        this.toast = "exported " + Number(res.headers.get("X-Export-Count") || 0) + " records";
+        setTimeout(() => (this.toast = ""), 3000);
+      } catch (e) {
+        this.toast = "export failed: " + e;
+        setTimeout(() => (this.toast = ""), 5000);
+      } finally {
+        this.exporting = false;
       }
     },
     async fetchNextBatch() {
