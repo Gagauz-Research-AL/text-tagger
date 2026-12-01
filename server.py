@@ -561,7 +561,7 @@ class Handler(BaseHTTPRequestHandler):
                     repo.update_tags(job_id, tags, text=final_text)
                     job = repo.get_job(job_id)
 
-                code, resp = proxy_request("/webhook", "POST", build_webhook_payload(job, final_text))
+                code, resp = proxy_request("/webhook", "POST", build_webhook_payload(job, final_text), timeout=10)
                 if 200 <= code < 300:
                     repo.update_status(job_id, "approved")
                     self._json(200, {"status": "saved", "id": job["id"]})
@@ -592,7 +592,7 @@ class Handler(BaseHTTPRequestHandler):
                         return
 
                     code, response = proxy_request(
-                        "/webhook", "POST", build_rejection_payload(job), timeout=2,
+                        "/webhook", "POST", build_rejection_payload(job), timeout=7,
                     )
                     if not (200 <= code < 300):
                         logger.warning(

@@ -320,7 +320,7 @@ class ServerEndpointsTest(unittest.TestCase):
         self.request("POST", "/api/projects/1/import", [make_task(text="Original text")])
         captured = {}
 
-        def fake_proxy(path, method="GET", data=None):
+        def fake_proxy(path, method="GET", data=None, timeout=5):
             captured["path"] = path
             captured["method"] = method
             captured["payload"] = data
@@ -502,7 +502,7 @@ class ServerEndpointsTest(unittest.TestCase):
         self.request("POST", "/api/projects/1/import", [make_task(text="Hello world")])
         captured = {}
 
-        def fake_proxy(path, method="GET", data=None):
+        def fake_proxy(path, method="GET", data=None, timeout=5):
             captured["payload"] = data
             return 200, {"result": "ok"}
 
@@ -611,7 +611,7 @@ class ServerEndpointsTest(unittest.TestCase):
         self.request("POST", "/api/projects/1/import", [make_task(text="Hello world")])
         captured = {}
 
-        def fake_proxy(path, method="GET", data=None):
+        def fake_proxy(path, method="GET", data=None, timeout=5):
             captured["payload"] = data
             return 200, {"result": "ok"}
 
@@ -641,7 +641,7 @@ class ServerEndpointsTest(unittest.TestCase):
         self.request("POST", "/api/projects/1/import", [make_task(text=raw)])
         captured = {}
 
-        def fake_proxy(path, method="GET", data=None):
+        def fake_proxy(path, method="GET", data=None, timeout=5):
             captured["payload"] = data
             return 200, {"result": "ok"}
 
@@ -682,7 +682,7 @@ class ServerEndpointsTest(unittest.TestCase):
         self.request("POST", "/api/projects/1/import", [make_task(text=raw)])
         captured = {}
 
-        def fake_proxy(path, method="GET", data=None):
+        def fake_proxy(path, method="GET", data=None, timeout=5):
             captured["payload"] = data
             return 200, {"result": "ok"}
 
@@ -703,7 +703,7 @@ class ServerEndpointsTest(unittest.TestCase):
         self.request("POST", "/api/projects/1/import", [make_task(text="Hello world")])
         captured = {}
 
-        def fake_proxy(path, method="GET", data=None):
+        def fake_proxy(path, method="GET", data=None, timeout=5):
             captured["payload"] = data
             return 200, {"result": "ok"}
 
@@ -734,7 +734,7 @@ class ServerEndpointsTest(unittest.TestCase):
         self.request("POST", "/api/projects/1/import", [make_task(text="Original text")])
         captured = {}
 
-        def fake_proxy(path, method="GET", data=None):
+        def fake_proxy(path, method="GET", data=None, timeout=5):
             captured["path"] = path
             captured["method"] = method
             captured["payload"] = data
