@@ -5,6 +5,7 @@ const {
   piecesOf,
   displayProjection,
   tagColorFor,
+  tagLegendEntries,
   hexToRgba,
   replaceSegment,
   drop,
@@ -228,6 +229,22 @@ check("spanAtCaret still prefers config priority over longest",
 
 check("tagColorFor matches case-insensitively", tagColorFor("A", colorConfig), "#111111");
 check("hexToRgba converts configured color", hexToRgba("#112233", 0.18), "rgba(17, 34, 51, 0.18)");
+
+const legendConfig = [
+  { tag: "High", color: "#111111" },
+  { tag: "low", color: "#222222" },
+  { tag: "HIGH", color: "#333333" },
+  { tag: "", color: "#444444" },
+  { tag: "bad-color", color: "red" },
+  null,
+];
+check("legend entries preserve configured order and ignore malformed entries",
+  tagLegendEntries(legendConfig, []),
+  [{ tag: "High", color: "#111111" }, { tag: "low", color: "#222222" }]);
+check("legend entries append custom known tags with fallback color",
+  tagLegendEntries([{ tag: "high", color: "#111111" }], ["High", "", "custom", "custom"]),
+  [{ tag: "high", color: "#111111" }, { tag: "custom", color: null }]);
+check("legend entries handle empty inputs", tagLegendEntries(null, null), []);
 
 // --- identical-span edits ------------------------------------------------
 const identicalJob = makeJob({

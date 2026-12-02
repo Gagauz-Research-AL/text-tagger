@@ -1104,6 +1104,38 @@
   .foot-title .fade { color: var(--faded); }
   .foot-block { display: grid; gap: 0; }
   .foot-block-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; min-height: 37px; }
+  .foot-legend {
+    padding: 20px 0 22px;
+    border-top: 1px solid rgba(33, 33, 33, 0.12);
+  }
+  .legend-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 9px 10px;
+    list-style: none;
+    margin: 13px 0 0;
+    padding: 0;
+  }
+  .legend-list li {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 9px;
+    border: 1px solid rgba(33, 33, 33, 0.1);
+    border-radius: var(--pill);
+    background: rgba(255, 255, 255, 0.22);
+    color: rgba(33, 33, 33, 0.62);
+    font-size: 8.5px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .legend-list i {
+    width: 6px;
+    height: 6px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--ink);
+  }
   .foot-list { display: grid; gap: 0; list-style: none; margin: 13px 0 0; padding: 0; }
   .foot-list li {
     display: flex;
@@ -1249,6 +1281,9 @@
     .foot-top { grid-template-columns: 1fr; gap: 22px; padding-bottom: 20px; }
     .foot-top > div:first-child { grid-column: auto; }
     .foot-title { font-size: clamp(36px, 10.5vw, 50px); }
+    .foot-legend { padding: 16px 0 18px; }
+    .legend-list { gap: 8px; margin-top: 10px; }
+    .legend-list li { font-size: 8px; padding: 4px 8px; }
     .foot-list { margin-top: 8px; }
     .foot-block-head { min-height: auto; }
     .foot-bottom { flex-wrap: wrap; gap: 8px 16px; font-size: 7px; }
@@ -1575,6 +1610,18 @@
         </ul>
       </div>
     </div>
+    <div class="foot-legend" v-if="legendEntries.length">
+      <div class="foot-block-head">
+        <span class="label">Legend</span>
+        <span class="panel-index">{{ pad(legendEntries.length) }} tags</span>
+      </div>
+      <ul class="legend-list" aria-label="Tag color legend">
+        <li v-for="entry in legendEntries" :key="entry.tag">
+          <i aria-hidden="true" :style="'background:' + (entry.color || colorOf(entry.tag))"></i>
+          <span>{{ entry.tag }}</span>
+        </li>
+      </ul>
+    </div>
     <div class="foot-bottom">
       <span>&copy; 2026 text-tagger</span>
       <svg class="glyph" aria-hidden="true"><use href="#mark-editorial"/></svg>
@@ -1664,6 +1711,9 @@ createApp({
         if (j) j.underlines.forEach(u => types.add(u.type));
       });
       return types.size;
+    },
+    legendEntries() {
+      return tagLegendEntries(this.tagColors, this.knownTagTypes);
     },
     wordCount() {
       if (!this.job) return 0;

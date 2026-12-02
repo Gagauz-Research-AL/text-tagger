@@ -40,6 +40,28 @@ function tagColorFor(type, tagColors) {
   return null;
 }
 
+function tagLegendEntries(tagColors, knownTagTypes) {
+  const entries = [];
+  const seen = new Set();
+  const add = (tag, color) => {
+    if (typeof tag !== "string") return;
+    const label = tag.trim();
+    if (!label) return;
+    const key = label.toLowerCase();
+    if (seen.has(key)) return;
+    if (color !== null && !/^#[0-9a-fA-F]{6}$/.test(String(color || ""))) return;
+    seen.add(key);
+    entries.push({ tag: label, color });
+  };
+
+  (Array.isArray(tagColors) ? tagColors : []).forEach((entry) => {
+    if (!entry || typeof entry !== "object") return;
+    add(entry.tag, entry.color);
+  });
+  (Array.isArray(knownTagTypes) ? knownTagTypes : []).forEach((tag) => add(tag, null));
+  return entries;
+}
+
 function tagPriorityInfo(tag, index, tagColors) {
   const list = Array.isArray(tagColors) ? tagColors : [];
   const wanted = String(tag.type || "").toLowerCase();
@@ -538,6 +560,7 @@ if (typeof module !== "undefined") {
     piecesOf,
     displayProjection,
     tagColorFor,
+    tagLegendEntries,
     hexToRgba,
     replaceSegment,
     drop,
