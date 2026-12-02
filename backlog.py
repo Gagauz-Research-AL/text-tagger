@@ -28,7 +28,9 @@ def make_source_key(data):
 
 def task_text(task):
     data = task.get("data") or {}
-    text = data.get("raw_text")
+    text = data.get("corrected_text")
+    if not isinstance(text, str):
+        text = data.get("raw_text")
     if not isinstance(text, str):
         text = data.get("original", "")
     return text if isinstance(text, str) else str(text)
@@ -118,12 +120,16 @@ def task_tags(task, text=None):
         if left < 0 or right <= left or right > len(text):
             continue
         candidates = raw.get("candidates")
+        source_word = raw.get("source_word")
+        if not isinstance(source_word, str) or not source_word:
+            source_word = text[left:right]
         tags.append({
             "left_pos": left,
             "right_pos": right,
             "type": raw.get("type") if isinstance(raw.get("type"), str) else "",
             "candidates": [c for c in candidates if isinstance(c, str)] if isinstance(candidates, list) else [],
             "original": text[left:right],
+            "source_word": source_word,
         })
 
     tags.sort(key=lambda tag: (tag["left_pos"], tag["right_pos"], tag["type"]))
@@ -488,6 +494,35 @@ class JsonBacklogRepository:
                 task["data"] = data
             normalized = task_tags({"data": {**data, "tags": tags}}, text=text)
             data["tags"] = normalized
+            task["version"] = int(task.get("version", 1)) + 1
+            task["updated_at"] = utc_now()
+            self._save_unlocked()
+            return normalized
+
+    def update_review(self, job_id, tags, corrected_text):
+        if not isinstance(corrected_text, str):
+            return None
+        with self.lock:
+            task = self.data["tasks"].get(str(job_id))
+            if not task:
+                return None
+            data = task.get("data")
+            if not isinstance(data, dict):
+                data = {}
+                task["data"] = data
+            if isinstance(tags, list):
+                normalized = task_tags(
+                    {"data": {**data, "tags": tags}},
+                    text=corrected_text,
+                )
+                data["tags"] = normalized
+            else:
+                normalized = task_tags(
+                    {"data": {**data, "corrected_text": corrected_text}},
+                    text=corrected_text,
+                )
+                data["tags"] = normalized
+            data["corrected_text"] = corrected_text
             task["version"] = int(task.get("version", 1)) + 1
             task["updated_at"] = utc_now()
             self._save_unlocked()

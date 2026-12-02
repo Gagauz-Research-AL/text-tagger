@@ -321,6 +321,50 @@ class BacklogRepositoryTest(unittest.TestCase):
         self.assertEqual(jobs[0]["tag_count"], 2)
         self.assertEqual(jobs[0]["action_tag_count"], 1)
 
+    def test_task_tags_and_update_tags_preserve_source_word(self):
+        task = make_task(text="Hello world", tags=[{
+            "left_pos": 6,
+            "right_pos": 11,
+            "type": "hyphenised",
+            "source_word": "wor-ld",
+        }])
+        self.repo.add_tasks([task])
+
+        tags = task_tags(self.repo.get_job(1))
+        self.assertEqual(tags[0]["source_word"], "wor-ld")
+
+        stored = self.repo.update_tags(1, [{
+            "left_pos": 6,
+            "right_pos": 11,
+            "type": "hyphenised",
+            "source_word": "wor-ld",
+        }], text="Hello there")
+        self.assertEqual(stored[0]["source_word"], "wor-ld")
+
+    def test_update_review_persists_corrected_text_and_tags(self):
+        raw_text = "premyer-ministru"
+        corrected_text = "premyerministru"
+        self.repo.add_tasks([make_task(text=raw_text)])
+        tags = [{
+            "left_pos": 0,
+            "right_pos": len(corrected_text),
+            "type": "hyphenised",
+            "source_word": raw_text,
+        }]
+
+        self.repo.update_review(1, tags, corrected_text)
+        job = self.repo.get_job(1)
+
+        self.assertEqual(task_text(job), corrected_text)
+        self.assertEqual(job["data"]["raw_text"], raw_text)
+        self.assertEqual(job["data"]["corrected_text"], corrected_text)
+        self.assertEqual(task_tags(job)[0]["left_pos"], 0)
+        self.assertEqual(task_tags(job)[0]["right_pos"], len(corrected_text))
+        self.assertEqual(task_tags(job)[0]["original"], corrected_text)
+
+        reloaded = JsonBacklogRepository(self.path)
+        self.assertEqual(task_text(reloaded.get_job(1)), corrected_text)
+
     def test_task_tags_can_use_corrected_text_for_offsets(self):
         raw = "Bolivi-ya, Burkina-Faso, Gvine-ya, Nika-ragua, Şri-Lanka"
         corrected = "Boliviya, Burkina-Faso, Gvineya, Nikaragua, Şri-Lanka"

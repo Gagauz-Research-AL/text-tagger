@@ -8,5 +8,7 @@
   {"tag": "url", "color": "#fd7e14"},
   {"tag": "email", "color": "#e83e8c"},
   {"tag": "phone", "color": "#6610f2"},
-  {"tag": "dehyphenised-auto", "color": "#17a2b8"}
+  {"tag": "dehyphenised-auto", "color": "#17a2b8"},
+  {"tag": "deromanised-auto-ranker", "color": "#e83e8c"},
+  {"tag": "dehyphenised-auto-ranker", "color": "#20c997"}
 ]

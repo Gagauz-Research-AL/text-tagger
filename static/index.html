@@ -2045,6 +2045,7 @@ createApp({
         right_pos: u.right_pos,
         type: u.type,
         candidates: u.candidates.slice(),
+        source_word: u.source_word,
       }));
       try {
         const res = await fetch("/api/job/" + encodeURIComponent(item.id) + "/tags", {
@@ -2096,6 +2097,7 @@ createApp({
         type,
         candidates: [],
         original: text.slice(left, right),
+        source_word: text.slice(left, right),
       };
       this.job.underlines.push(tag);
       this.job.underlines.sort((a, b) =>
@@ -2606,6 +2608,7 @@ createApp({
         right_pos: u.right_pos,
         type: u.type,
         candidates: u.candidates.slice(),
+        source_word: u.source_word,
       }));
       item.tag_count = tags.length;
       item.action_tag_count = actionTagCount(tags, this.actionRequiredTags);
@@ -2618,6 +2621,7 @@ createApp({
         });
         if (!res.ok) throw new Error("HTTP " + res.status);
         item.status = "approved";
+        item.text = finalText;
         item.dirty = false;
         item.submitting = false;
         this.loadTagTypes();

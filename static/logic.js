@@ -12,6 +12,9 @@ function makeJob(raw) {
       type: u.type || "",
       candidates: u.candidates ? u.candidates.slice() : [],
       original: text.slice(left, right),
+      source_word: typeof u.source_word === "string" && u.source_word
+        ? u.source_word
+        : text.slice(left, right),
     };
   });
   underlines.sort((a, b) => a.left_pos - b.left_pos);

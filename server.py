@@ -39,14 +39,6 @@ TAG_COLOR_CONFIG_FILE = Path(os.environ.get(
     str(Path(__file__).parent / "tag_color_config.json"),
 ))
 
-DEFAULT_DROP_TAGS = {
-    "hyphenised",
-    "hyphenated-multi-variant",
-    "dehyphenised-auto",
-    "romanism",
-    "hyphenised-reduplication",
-}
-
 DEFAULT_ACTION_REQUIRED_TAGS = {
     "hyphenised",
     "romanism",
@@ -67,21 +59,6 @@ DEFAULT_TAG_COLORS = [
 ]
 
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
-
-
-def load_drop_tags(path):
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            rules = json.load(f)
-        values = rules.get("drop_on_send") if isinstance(rules, dict) else None
-        if not isinstance(values, list):
-            raise ValueError("drop_on_send must be a list")
-        return {str(value).strip().lower() for value in values if str(value).strip()}
-    except FileNotFoundError:
-        logger.warning("Tag rules file not found: %s; using defaults", path)
-    except Exception as e:
-        logger.warning("Invalid tag rules file %s: %s; using defaults", path, e)
-    return {value.lower() for value in DEFAULT_DROP_TAGS}
 
 
 def load_action_required_tags(path):
@@ -126,9 +103,6 @@ def load_tag_colors(path):
     return [dict(entry) for entry in DEFAULT_TAG_COLORS]
 
 
-DROP_TAGS = load_drop_tags(TAG_RULES_FILE)
-logger.info("Tag drop rules: %s", ", ".join(sorted(DROP_TAGS)))
-
 ACTION_REQUIRED_TAGS = load_action_required_tags(TAG_RULES_FILE)
 logger.info("Action-required tags: %s", ", ".join(sorted(ACTION_REQUIRED_TAGS)))
 
@@ -169,6 +143,7 @@ TYPES = {
 }
 
 repo = JsonBacklogRepository(BACKLOG_FILE)
+logger.info("Backlog file: %s", BACKLOG_FILE)
 
 
 def proxy_request(path, method="GET", data=None, timeout=5):
@@ -184,10 +159,7 @@ def proxy_request(path, method="GET", data=None, timeout=5):
 
 
 def tags_for_ranker(job, text=None):
-    return [
-        tag for tag in task_tags(job, text=text)
-        if str(tag.get("type", "")).strip().lower() not in DROP_TAGS
-    ]
+    return task_tags(job, text=text)
 
 
 def build_webhook_payload(job, final_text):
@@ -264,6 +236,40 @@ def build_rejection_payload(job):
                 "type": "choices",
                 "value": {"choices": ["Rejected"]},
             }],
+            "was_cancelled": False,
+            "ground_truth": False,
+            "created_at": now,
+            "updated_at": now,
+        },
+    }
+
+
+def build_unapprove_payload(job):
+    try:
+        task_id = int(job["id"])
+    except (TypeError, ValueError):
+        task_id = job["id"]
+
+    data = dict(job.get("data") or {})
+    data.pop("tags", None)
+    data.pop("underlines", None)
+    now = utc_now()
+    return {
+        "project": {"id": PROJECT_ID_INT, "title": "text-tagger"},
+        "action": "ANNOTATION_DELETED",
+        "task": {
+            "id": task_id,
+            "data": data,
+            "project": PROJECT_ID_INT,
+            "created_at": job.get("created_at"),
+            "updated_at": job.get("updated_at"),
+        },
+        "annotation": {
+            "id": task_id,
+            "task": task_id,
+            "project": PROJECT_ID_INT,
+            "completed_by": ANNOTATOR_ID,
+            "result": [],
             "was_cancelled": False,
             "ground_truth": False,
             "created_at": now,
@@ -600,9 +606,12 @@ class Handler(BaseHTTPRequestHandler):
                     return
 
                 tags = raw.get("tags")
-                if isinstance(tags, list):
-                    repo.update_tags(job_id, tags, text=final_text)
-                    job = repo.get_job(job_id)
+                repo.update_review(
+                    job_id,
+                    tags if isinstance(tags, list) else None,
+                    final_text,
+                )
+                job = repo.get_job(job_id)
 
                 code, resp = proxy_request("/webhook", "POST", build_webhook_payload(job, final_text), timeout=10)
                 if 200 <= code < 300:
@@ -663,10 +672,44 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(200, {"status": "skipped", "id": job_id})
                     return
 
-                action = "unapproved" if path == "/api/unapprove" else "reopened"
+                if path == "/api/unapprove":
+                    job = repo.get_job(job_id)
+                    if not job:
+                        log_review_failure(
+                            "unapproved", job_id=job_id, reason="job not found",
+                        )
+                        self._json(404, {"error": "job not found"})
+                        return
+
+                    code, response = proxy_request(
+                        "/webhook", "POST", build_unapprove_payload(job),
+                        timeout=7,
+                    )
+                    if not (200 <= code < 300):
+                        logger.warning(
+                            "Ranker unapprove webhook failed for job %s: %s %s",
+                            job_id, code, response,
+                        )
+                        log_review_failure(
+                            "unapproved",
+                            task=job,
+                            reason=f"ranker unapprove webhook failed: {code}",
+                        )
+                        self._json(code if code >= 400 else 502, {
+                            "status": "error",
+                            "id": job_id,
+                            "ranker_status": code,
+                            "detail": response,
+                        })
+                        return
+
+                    repo.update_status(job_id, "queued")
+                    self._json(200, {"status": "queued", "id": job_id})
+                    return
+
                 if not repo.update_status(job_id, "queued"):
                     log_review_failure(
-                        action, job_id=job_id, reason="job not found",
+                        "reopened", job_id=job_id, reason="job not found",
                     )
                     self._json(404, {"error": "job not found"})
                     return

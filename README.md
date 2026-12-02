@@ -44,7 +44,7 @@ No frontend build step is required. `static/index.html` loads Vue and the shared
 | `static/index.html` | Vue application and styling |
 | `static/logic.js` | Pure edit/windowing/tag-formatting helpers |
 | `static/logic.test.js` | Node test suite for `logic.js` |
-| `tag_rules.json` | Configurable tags removed before sending and counted as action-required |
+| `tag_rules.json` | Configurable action-required tag types |
 | `docker-compose.yml` | Proxy + ranker services, network, ports, volumes, healthchecks |
 | `test_backlog.py` | Repository tests |
 | `test_server.py` | HTTP/API/webhook tests |
@@ -98,6 +98,8 @@ Rules and invariants:
 - The UI label “Rejected” maps to stored status `skipped`.
 - Tags are explicit metadata in `data.tags`; they are never inferred from prediction score.
 - Tag offsets use `left_pos` inclusive and `right_pos` exclusive character offsets.
+- Tags preserve `source_word`, the original pre-correction span, when applying candidates or editing text.
+- Approval persists `corrected_text` locally; `raw_text` remains the original source. The UI and tag normalization prefer `corrected_text`, so reopened approved jobs keep corrected offsets aligned with the corrected text.
 - Invalid and out-of-range tags are ignored during normalization; overlapping tags are preserved.
 - New batches are appended in arrival order. Prediction score is displayed but does not reorder the backlog.
 - Writes use a lock and atomic file replacement.
@@ -106,7 +108,7 @@ Rules and invariants:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `BACKLOG_FILE` | `/app/backlog.json` | Backlog JSON path |
+| `BACKLOG_FILE` | `/app/backlog.json`; image sets `/data/backlog.json` | Backlog JSON path |
 | `PAGE_SIZE` | `5` | UI rows per page |
 | `PRELOAD_PAGES` | `2` | Pages held in the client window |
 | `TAG_RULES_FILE` | `tag_rules.json` next to `server.py` | Tag filtering config |
@@ -115,9 +117,9 @@ Rules and invariants:
 
 `WINDOW_SIZE = PAGE_SIZE * PRELOAD_PAGES`.
 
-`tag_rules.json` contains `drop_on_send`, a list of case-insensitive tag type names. Matching tags are removed only from the upstream webhook payload. Proxy storage and UI retain them.
+`tag_rules.json` contains `action_required`, a list of case-insensitive tag types counted by “Tags left”. Only configured types count; all other tags, including future manually added types, are optional. The server exposes the list as `action_required_tags` from `/api/ui-config`; missing or invalid config falls back to `hyphenised`, `romanism`, and `hyphenated-multi-variant`.
 
-It also contains `action_required`, a list of case-insensitive tag types counted by “Tags left”. Only configured types count; all other tags, including future manually added types, are optional. The server exposes the list as `action_required_tags` from `/api/ui-config`; missing or invalid config falls back to `hyphenised`, `romanism`, and `hyphenated-multi-variant`.
+All stored tags are sent to the ranker on approval; there is no outbound drop list. Auto-ranker tags (`deromanised-auto-ranker`, `dehyphenised-auto-ranker`) are informational and are not action-required.
 
 `tag_color_config.json` is an ordered list of `{"tag": "...", "color": "#rrggbb"}` entries. Order is display priority: the first matching tag on a word supplies the translucent background, and the rest stack as 1px underlines in that order. The server exposes the list as `tag_colors` from `/api/ui-config` and falls back to the built-in v2 palette when the file is missing or invalid.
 
@@ -133,11 +135,30 @@ The server binds to `127.0.0.1:8080` by default when run directly. The Docker im
 
 The ranker reaches the proxy internally at `http://text-tagger:8080`, and the proxy reaches the ranker at `http://ranker-server:9090`. Only the UI port is published to the host. The ranker image is not exposed publicly.
 
-Reset both services and their stored data with:
+`docker compose up --build` preserves the named volume across image rebuilds and container recreation. Do **not** use `docker compose down -v` unless you intend to delete the backlog and ranker project state.
+
+To reset both services and their stored data intentionally:
 
 ```bash
 docker compose down -v
 ```
+
+### Manual Docker run
+
+If you build/run the image without Compose, mount a persistent volume at `/data` and keep `BACKLOG_FILE=/data/backlog.json`:
+
+```bash
+docker build -t text-tagger .
+docker run -d --name text-tagger-container \
+  -p 8080:8080 \
+  -v text-tagger-data:/data \
+  -e BACKLOG_FILE=/data/backlog.json \
+  text-tagger
+```
+
+Rebuilding the image and recreating the container with the same `text-tagger-data` volume preserves the backlog. Running `docker run` without the volume stores `/data` in an anonymous container volume that is not reused when the container is recreated. `RUN.bat` uses the named-volume form above.
+
+A different Compose project name or working directory also creates a different named volume. Keep using the same directory/project name when rebuilding with Compose.
 
 ### HTTP API
 
@@ -155,7 +176,7 @@ docker compose down -v
 | `POST` | `/api/projects/<id>/import` | Import tasks; also accepts `/tasks` |
 | `POST` | `/api/job/<id>/tags` | Replace explicit tags for a job |
 | `POST` | `/api/result` | Approve, persist final text/tags, send webhook |
-| `POST` | `/api/unapprove` | Return approved job to `queued` |
+| `POST` | `/api/unapprove` | Notify upstream and return approved job to `queued` |
 | `POST` | `/api/reopen` | Return rejected job to `queued` |
 | `POST` | `/api/skip` | Reject or skip a job after the upstream webhook succeeds |
 | `POST` | `/api/next-batch` | Ask upstream for more sentences |
@@ -222,8 +243,9 @@ call. It does not retry setup or request a separate first batch.
 
 Basic payloads sent upstream:
 
-- Approval: curated final text plus `task.data.tags` and `annotation.tags`.
+- Approval: curated final text plus all `task.data.tags` and `annotation.tags`, including `source_word`. The proxy stores that final text locally as `corrected_text` while leaving `raw_text` unchanged.
 - Rejection: `status` choice `Rejected`, without tags.
+- Unapprove: `ANNOTATION_DELETED` with task coordinates so upstream can delete learned transitions.
 - Score refresh: `POST /predict` with `tasks[].data.raw_text`.
 - Batch request: one `POST /push` call with `{"project": "1"}`. The ranker dispatches its configured `batch_size` and returns `count`. If the ranker missed startup setup, its `/push` handler initializes the project from this ID automatically.
 
@@ -234,7 +256,7 @@ The proxy does not require the upstream service to understand tag metadata. Unsu
 - Preserve import idempotency and FIFO append order.
 - Keep upstream-facing request/response shapes compatible with the existing tests.
 - Do not infer tags from scores.
-- Keep tag filtering limited to outbound webhook payloads unless explicitly changing the contract.
+- Preserve `source_word` through storage, edits, candidate application, and webhooks.
 - Run both test suites after changes:
   ```bash
   python3 -m unittest discover -v

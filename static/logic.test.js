@@ -55,9 +55,10 @@ function freshBase() {
 // --- makeJob -------------------------------------------------------------
 const job = makeJob(raw);
 check("makeJob normalizes underlines", job.underlines[1], {
-  left_pos: 18, right_pos: 21, type: "possible false positive", candidates: [], original: "the",
+  left_pos: 18, right_pos: 21, type: "possible false positive", candidates: [], original: "the", source_word: "the",
 });
 check("makeJob captures original span text", job.underlines[0].original, "sitted");
+check("makeJob captures source word", job.underlines[0].source_word, "sitted");
 check("piecesOf covers full text", piecesOf(job).reduce((s, p) => s + p.text, ""), raw.text);
 
 // --- replaceSegment keeps the corrected word tagged -----------------------
@@ -76,6 +77,7 @@ check("split: retyped span keeps its tag", rj.underlines.length, 5);
 check("split: span covers replacement", [rj.underlines[2].left_pos, rj.underlines[2].right_pos], [22, 30]);
 check("split: text updated", rj.text, "the cat sitted on the mail man while the dog barked at the mailman");
 check("replacement preserves captured original", rj.underlines[2].original, "mat");
+check("replacement preserves source word", rj.underlines[2].source_word, "mat");
 
 drop(rj, 1);
 check("drop keeps text, removes tag", [rj.text, rj.underlines.length],

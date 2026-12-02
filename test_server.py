@@ -103,6 +103,8 @@ class ServerEndpointsTest(unittest.TestCase):
                 "email",
                 "phone",
                 "dehyphenised-auto",
+                "deromanised-auto-ranker",
+                "dehyphenised-auto-ranker",
             ],
         )
         self.assertEqual(body["tag_colors"][0], {"tag": "romanism", "color": "#dc3545"})
@@ -528,6 +530,29 @@ class ServerEndpointsTest(unittest.TestCase):
         self.assertEqual(body, {"status": "queued", "id": 1})
         self.assertEqual(server.repo.get_job(1)["status"], "queued")
 
+    def test_unapprove_sends_deleted_webhook_and_queues(self):
+        self.request("POST", "/api/projects/1/import", [make_task()])
+        server.repo.update_status(1, "approved")
+        captured = {}
+
+        def fake_proxy(path, method="GET", data=None, timeout=5):
+            captured["path"] = path
+            captured["payload"] = data
+            return 200, {"result": "ok"}
+
+        with patch.object(server, "proxy_request", side_effect=fake_proxy):
+            status, body = self.request("POST", "/api/unapprove", {"id": 1})
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"status": "queued", "id": 1})
+        self.assertEqual(captured["path"], "/webhook")
+        self.assertEqual(captured["payload"]["action"], "ANNOTATION_DELETED")
+        self.assertEqual(
+            captured["payload"]["task"]["data"]["sentence_index"], 1,
+        )
+        self.assertNotIn("tags", captured["payload"]["task"]["data"])
+        self.assertEqual(server.repo.get_job(1)["status"], "queued")
+
     def test_jobs_use_persisted_statuses(self):
         self.request("POST", "/api/projects/1/import", [
             make_task(sentence_index=1, text="First"),
@@ -551,24 +576,6 @@ class ServerEndpointsTest(unittest.TestCase):
 
         status, _ = self.request("GET", "/api/users/2/")
         self.assertEqual(status, 404)
-
-    def test_load_drop_tags_reads_config_and_lowercases(self):
-        path = Path(self.tmp.name) / "tag_rules.json"
-        path.write_text(json.dumps({"drop_on_send": ["Hyphenised", "romanism"]}), encoding="utf-8")
-
-        self.assertEqual(server.load_drop_tags(path), {"hyphenised", "romanism"})
-
-    def test_default_drop_tags_use_v2_names_only(self):
-        self.assertEqual(
-            server.DEFAULT_DROP_TAGS,
-            {
-                "hyphenised",
-                "hyphenated-multi-variant",
-                "dehyphenised-auto",
-                "romanism",
-                "hyphenised-reduplication",
-            },
-        )
 
     def test_load_action_required_tags_reads_config_and_lowercases(self):
         path = Path(self.tmp.name) / "tag_rules.json"
@@ -610,7 +617,7 @@ class ServerEndpointsTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body["tag_types"], ["approved-type", "pending-type"])
 
-    def test_webhook_drops_configured_tag_types(self):
+    def test_webhook_sends_all_tag_types(self):
         self.request("POST", "/api/projects/1/import", [make_task(text="Hello world")])
         captured = {}
 
@@ -619,23 +626,36 @@ class ServerEndpointsTest(unittest.TestCase):
             return 200, {"result": "ok"}
 
         tags = [
-            {"left_pos": 0, "right_pos": 5, "type": "hyphenised"},
-            {"left_pos": 6, "right_pos": 11, "type": "spelling"},
+            {
+                "left_pos": 0,
+                "right_pos": 5,
+                "type": "hyphenised",
+                "source_word": "Hel-lo",
+            },
+            {
+                "left_pos": 6,
+                "right_pos": 11,
+                "type": "spelling",
+                "source_word": "world",
+            },
         ]
-        with patch.object(server, "DROP_TAGS", {"hyphenised"}):
-            with patch.object(server, "proxy_request", side_effect=fake_proxy):
-                status, _ = self.request("POST", "/api/result", {
-                    "id": 1, "text": "Hello world", "tags": tags,
-                })
+        with patch.object(server, "proxy_request", side_effect=fake_proxy):
+            status, _ = self.request("POST", "/api/result", {
+                "id": 1, "text": "Hello world", "tags": tags,
+            })
 
         self.assertEqual(status, 200)
         self.assertEqual(
             [tag["type"] for tag in captured["payload"]["annotation"]["tags"]],
-            ["spelling"],
+            ["hyphenised", "spelling"],
         )
         self.assertEqual(
             [tag["type"] for tag in captured["payload"]["task"]["data"]["tags"]],
-            ["spelling"],
+            ["hyphenised", "spelling"],
+        )
+        self.assertEqual(
+            [tag["source_word"] for tag in captured["payload"]["annotation"]["tags"]],
+            ["Hel-lo", "world"],
         )
         self.assertEqual(len(server.repo.get_job(1)["data"]["tags"]), 2)
 
@@ -737,6 +757,54 @@ class ServerEndpointsTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(captured["payload"]["annotation"]["tags"][0]["type"], "manual")
         self.assertEqual(server.repo.get_job(1)["data"]["tags"][0]["type"], "manual")
+
+    def test_result_persists_corrected_text_for_reopen_alignment(self):
+        raw_text = "premyer-ministru"
+        corrected_text = "premyerministru"
+        self.request("POST", "/api/projects/1/import", [
+            make_task(text=raw_text),
+        ])
+        captured = {}
+
+        def fake_proxy(path, method="GET", data=None, timeout=5):
+            captured["payload"] = data
+            return 200, {"result": "ok"}
+
+        tags = [{
+            "left_pos": 0,
+            "right_pos": len(corrected_text),
+            "type": "hyphenised",
+            "source_word": raw_text,
+        }]
+        with patch.object(server, "proxy_request", side_effect=fake_proxy):
+            status, _ = self.request("POST", "/api/result", {
+                "id": 1,
+                "text": corrected_text,
+                "tags": tags,
+            })
+
+        self.assertEqual(status, 200)
+        status, job = self.request("GET", "/api/job/1")
+        self.assertEqual(status, 200)
+        self.assertEqual(job["text"], corrected_text)
+        self.assertEqual(job["underlines"][0]["left_pos"], 0)
+        self.assertEqual(
+            job["underlines"][0]["right_pos"], len(corrected_text),
+        )
+        self.assertEqual(job["underlines"][0]["original"], corrected_text)
+        self.assertEqual(job["underlines"][0]["source_word"], raw_text)
+
+        self.assertEqual(
+            captured["payload"]["task"]["data"]["raw_text"], raw_text,
+        )
+        self.assertEqual(
+            captured["payload"]["annotation"]["result"][0]["value"]["text"],
+            [corrected_text],
+        )
+        self.assertEqual(
+            captured["payload"]["annotation"]["tags"][0]["right_pos"],
+            len(corrected_text),
+        )
 
     def test_result_uses_final_text_for_tag_normalization(self):
         raw = "Bolivi-ya, Burkina-Faso, Gvine-ya, Nika-ragua, Şri-Lanka"

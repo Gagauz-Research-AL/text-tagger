@@ -1,11 +1,4 @@
 {
-  "drop_on_send": [
-    "hyphenised",
-    "hyphenated-multi-variant",
-    "dehyphenised-auto",
-    "romanism",
-    "hyphenised-reduplication"
-  ],
   "action_required": [
     "hyphenised",
     "romanism",
