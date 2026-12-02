@@ -433,6 +433,7 @@ function makeQueueItem(raw, ordinal) {
     retypeText: "",
     score: typeof raw.score === "number" ? raw.score : null,
     tag_count: typeof raw.tag_count === "number" ? raw.tag_count : 0,
+    tag_types: Array.isArray(raw.tag_types) ? raw.tag_types.slice() : [],
     action_tag_count: typeof raw.action_tag_count === "number" ? raw.action_tag_count : 0,
     ordinal,
     dirty: false,
@@ -457,6 +458,28 @@ function pendingTagCount(items) {
     const count = Number(item.tag_count);
     return sum + (Number.isFinite(count) && count > 0 ? count : 0);
   }, 0);
+}
+
+function tagTypesFromUnderlines(underlines) {
+  const types = new Set();
+  (underlines || []).forEach((underline) => {
+    const type = String(underline && underline.type || "").trim();
+    if (type) types.add(type);
+  });
+  return Array.from(types);
+}
+
+function pendingTypeCount(items) {
+  const types = new Set();
+  (items || []).forEach((item) => {
+    if (!item || item.status === "approved" || item.status === "skipped") return;
+    const itemTypes = Array.isArray(item.tag_types) ? item.tag_types : [];
+    itemTypes.forEach((type) => {
+      const value = String(type || "").trim();
+      if (value) types.add(value);
+    });
+  });
+  return types.size;
 }
 
 function tagBounds(tag) {
@@ -578,6 +601,8 @@ if (typeof module !== "undefined") {
     downloadNameFromDisposition,
     pageFromInput,
     pendingTagCount,
+    tagTypesFromUnderlines,
+    pendingTypeCount,
     actionTagCount,
     pendingActionTagCount,
     nextBatchButtonState,

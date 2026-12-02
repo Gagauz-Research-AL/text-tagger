@@ -157,6 +157,20 @@ def task_tag_count(task):
     return len(task_tags(task))
 
 
+def tag_types(tags):
+    values = {
+        tag["type"] for tag in (tags or [])
+        if isinstance(tag, dict)
+        and isinstance(tag.get("type"), str)
+        and tag["type"]
+    }
+    return sorted(values, key=lambda value: (value.lower(), value))
+
+
+def task_tag_types(task):
+    return tag_types(task_tags(task))
+
+
 def _tag_bounds(tag):
     if not isinstance(tag, dict):
         return None
@@ -450,6 +464,7 @@ class JsonBacklogRepository:
             "text": task_text(task),
             "score": task_score(task),
             "tag_count": task_tag_count(task),
+            "tag_types": task_tag_types(task),
             "action_tag_count": task_action_tag_count(task, action_required_tags),
         }
 

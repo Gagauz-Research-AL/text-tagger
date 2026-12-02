@@ -183,7 +183,7 @@ A different Compose project name or working directory also creates a different n
 | `POST` | `/api/export` | Proxy the upstream manual-corpus export unchanged |
 | `POST` | `/api/token/refresh` | Static token-refresh stub |
 
-`/api/jobs` without parameters returns all jobs for compatibility. Explicit `limit` values are capped at `WINDOW_SIZE`. `limit=0` is the cheap polling mode used by the UI.
+`/api/jobs` without parameters returns all jobs for compatibility. Explicit `limit` values are capped at `WINDOW_SIZE`. `limit=0` is the cheap polling mode used by the UI. Each job summary includes `tag_count`, ordered unique `tag_types`, and `action_tag_count`; the UI unions pending `tag_types` for the batch-wide hero type count.
 
 ### UI behavior
 
@@ -199,6 +199,7 @@ A different Compose project name or working directory also creates a different n
 - Clicking a tag pre-fills “Retype or split” with that tag's current text and moves focus to the input. Identical spans resolve through `tag_color_config.json` priority; internal caret changes and clearing the selection only clear the box, so operator input is replaced only by an explicit tag click.
 - The Segment panel lists every tag on the selected exact span as a label, ordered by `tag_color_config.json` priority. Each label dot uses that tag's configured color; the first label is the same tag used for the word background.
 - `tags left` is the sum of `action_tag_count` values for resident pending jobs; per-item and document tag totals remain unchanged.
+- “Tag types under review” unions `tag_types` across resident pending jobs, so it stays batch-scoped and does not change when a different sentence is opened.
 - Approve, Reject, and Skip are disabled while their request is in flight. Reject is available for queued, reviewing, and approved items; skipped items must be reopened first.
 - A failed upstream webhook leaves the local status and edits unchanged. The existing toast reports the HTTP status and upstream detail so the action can be retried.
 - Approving the final resident item loads the next window automatically. If no work remains, `/api/next-batch` is requested.

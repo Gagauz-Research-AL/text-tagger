@@ -1703,14 +1703,7 @@ createApp({
       return this.job ? this.job.underlines.length : 0;
     },
     typeCount() {
-      if (!this.queue.length) return 0;
-      const pending = this.queue.filter(i => i.status !== "approved" && i.status !== "skipped");
-      const types = new Set();
-      pending.forEach(item => {
-        const j = (item.id === this.activeId) ? this.job : item.job;
-        if (j) j.underlines.forEach(u => types.add(u.type));
-      });
-      return types.size;
+      return pendingTypeCount(this.queue);
     },
     legendEntries() {
       return tagLegendEntries(this.tagColors, this.knownTagTypes);
@@ -2086,6 +2079,7 @@ createApp({
     applyJobCounts(item, job) {
       const underlines = job && Array.isArray(job.underlines) ? job.underlines : [];
       item.tag_count = underlines.length;
+      item.tag_types = tagTypesFromUnderlines(underlines);
       item.action_tag_count = actionTagCount(underlines, this.actionRequiredTags);
     },
     syncActiveTagCount() {
@@ -2108,6 +2102,7 @@ createApp({
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
         if (typeof data.tag_count === "number") item.tag_count = data.tag_count;
+        if (Array.isArray(data.tag_types)) item.tag_types = data.tag_types.slice();
         if (typeof data.action_tag_count === "number") {
           item.action_tag_count = data.action_tag_count;
         }
@@ -2660,6 +2655,7 @@ createApp({
       const finalText = approve(this.job);
       const tags = tagsForTransport(this.job);
       item.tag_count = tags.length;
+      item.tag_types = tagTypesFromUnderlines(tags);
       item.action_tag_count = actionTagCount(tags, this.actionRequiredTags);
       item.submitting = true;
       this.saveActive();

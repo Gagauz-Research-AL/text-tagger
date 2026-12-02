@@ -10,7 +10,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from backlog import JsonBacklogRepository, is_valid_score, log_review_failure, tags_action_count, task_tags, task_text, utc_now
+from backlog import JsonBacklogRepository, is_valid_score, log_review_failure, tag_types, tags_action_count, task_tags, task_text, utc_now
 
 # Configure Logging
 logging.basicConfig(
@@ -600,6 +600,7 @@ class Handler(BaseHTTPRequestHandler):
                     "id": int(parts[2]) if parts[2].isdigit() else parts[2],
                     "tags": normalized,
                     "tag_count": len(normalized),
+                    "tag_types": tag_types(normalized),
                     "action_tag_count": tags_action_count(
                         normalized, ACTION_REQUIRED_TAGS,
                     ),

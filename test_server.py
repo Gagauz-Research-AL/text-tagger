@@ -274,6 +274,10 @@ class ServerEndpointsTest(unittest.TestCase):
 
         self.assertEqual(status, 200)
         self.assertEqual(body["jobs"][0]["tag_count"], 3)
+        self.assertEqual(
+            body["jobs"][0]["tag_types"],
+            ["hyphenised", "proper-term", "romanism"],
+        )
         self.assertEqual(body["jobs"][0]["action_tag_count"], 2)
 
     def test_job_uses_only_explicit_tags(self):
@@ -792,6 +796,7 @@ class ServerEndpointsTest(unittest.TestCase):
 
         self.assertEqual(status, 200)
         self.assertEqual(body["tag_count"], 2)
+        self.assertEqual(body["tag_types"], ["hyphenised", "manual"])
         self.assertEqual(body["action_tag_count"], 1)
 
     def test_result_webhook_includes_explicit_tags(self):

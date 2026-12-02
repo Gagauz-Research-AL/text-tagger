@@ -374,7 +374,21 @@ class BacklogRepositoryTest(unittest.TestCase):
         jobs = self.repo.get_jobs({"hyphenised", "romanism"})
 
         self.assertEqual(jobs[0]["tag_count"], 2)
+        self.assertEqual(jobs[0]["tag_types"], ["hyphenised", "proper-term"])
         self.assertEqual(jobs[0]["action_tag_count"], 1)
+
+    def test_job_summary_includes_unique_sorted_tag_types(self):
+        task = make_task(text="Hello world today", tags=[
+            {"left_pos": 0, "right_pos": 5, "type": "romanism"},
+            {"left_pos": 6, "right_pos": 11, "type": "hyphenised"},
+            {"left_pos": 12, "right_pos": 17, "type": "romanism"},
+            {"left_pos": 0, "right_pos": 5, "type": ""},
+        ])
+        self.repo.add_tasks([task])
+
+        jobs = self.repo.get_jobs()
+
+        self.assertEqual(jobs[0]["tag_types"], ["hyphenised", "romanism"])
 
     def test_task_tags_and_update_tags_preserve_source_word(self):
         task = make_task(text="Hello world", tags=[{

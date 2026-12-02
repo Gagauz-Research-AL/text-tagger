@@ -23,6 +23,8 @@ const {
   downloadNameFromDisposition,
   pageFromInput,
   pendingTagCount,
+  tagTypesFromUnderlines,
+  pendingTypeCount,
   actionTagCount,
   pendingActionTagCount,
   nextBatchButtonState,
@@ -375,7 +377,7 @@ check("undo after candidate reinstates original word", ok.text.slice(22, 25), "m
 check("undo after candidate restores span", [ok.underlines[2].left_pos, ok.underlines[2].right_pos], [22, 25]);
 
 // --- window merge --------------------------------------------------------
-const dirty = makeQueueItem({ id: 1, text: "old one", status: "queued", score: 0.1, tag_count: 2, action_tag_count: 1 }, 1);
+const dirty = makeQueueItem({ id: 1, text: "old one", status: "queued", score: 0.1, tag_count: 2, tag_types: ["old-type"], action_tag_count: 1 }, 1);
 dirty.dirty = true;
 dirty.job = { text: "edited one", underlines: [] };
 dirty.history = [{ text: "old one", underlines: [], caret: 0 }];
@@ -386,8 +388,8 @@ const untouched = makeQueueItem({ id: 3, text: "untouched", status: "queued" }, 
 const merged = mergeWindowJobs(
   [dirty, approvedDirty, untouched],
   [
-    { id: 1, text: "server one", status: "queued", score: 0.5, tag_count: 3, action_tag_count: 2 },
-    { id: 4, text: "four", status: "skipped", score: null, tag_count: 0, action_tag_count: 0 },
+    { id: 1, text: "server one", status: "queued", score: 0.5, tag_count: 3, tag_types: ["server-type"], action_tag_count: 2 },
+    { id: 4, text: "four", status: "skipped", score: null, tag_count: 0, tag_types: ["skipped-type"], action_tag_count: 0 },
   ],
   10
 );
@@ -395,15 +397,16 @@ check("window merge keeps only dirty pending items", merged.map((item) => item.i
 check("window merge marks carried item", merged[0].carried, true);
 check("window merge preserves dirty job state", [merged[0].job.text, merged[0].history.length], ["edited one", 1]);
 check("window merge preserves carried action count", merged[0].action_tag_count, 1);
+check("window merge preserves carried tag types", merged[0].tag_types, ["old-type"]);
 check("window merge preserves carried ordinal", merged[0].ordinal, 1);
 check("window merge deduplicates incoming carried item", merged[1].id, 4);
 check("window merge assigns global ordinal", merged[1].ordinal, 12);
-check("window merge stores summary metadata", [merged[1].score, merged[1].tag_count, merged[1].action_tag_count], [null, 0, 0]);
+check("window merge stores summary metadata", [merged[1].score, merged[1].tag_count, merged[1].tag_types, merged[1].action_tag_count], [null, 0, ["skipped-type"], 0]);
 
 const freshMerge = mergeWindowJobs([untouched], [{ id: 5, text: "five", status: "queued" }], 0);
 check("window merge drops clean old items", freshMerge.map((item) => item.id), [5]);
 check("window merge fresh item is not carried", freshMerge[0].carried, false);
-check("window merge fresh item defaults", [freshMerge[0].dirty, freshMerge[0].ordinal, freshMerge[0].tag_count, freshMerge[0].action_tag_count, freshMerge[0].submitting], [false, 1, 0, 0, false]);
+check("window merge fresh item defaults", [freshMerge[0].dirty, freshMerge[0].ordinal, freshMerge[0].tag_count, freshMerge[0].tag_types, freshMerge[0].action_tag_count, freshMerge[0].submitting], [false, 1, 0, [], 0, false]);
 
 // --- reject eligibility -------------------------------------------------
 check("reject allows queued items", canRejectStatus("queued"), true);
@@ -430,6 +433,28 @@ const tagItems = [
 ];
 check("tags left sums pending resident jobs", pendingTagCount(tagItems), 3);
 check("tags left handles no items", pendingTagCount([]), 0);
+
+const typeUnderlines = [
+  { type: "romanism" },
+  { type: "hyphenised" },
+  { type: "romanism" },
+  { type: "" },
+  null,
+];
+check("tag types from underlines dedupe and ignore empty",
+  tagTypesFromUnderlines(typeUnderlines),
+  ["romanism", "hyphenised"]);
+
+const typeItems = [
+  { status: "queued", tag_types: ["romanism", "hyphenised"] },
+  { status: "reviewing", tag_types: ["hyphenised", "proper-term"] },
+  { status: "queued", tag_types: [" c "] },
+  { status: "queued", tag_types: null },
+  { status: "approved", tag_types: ["approved-type"] },
+  { status: "skipped", tag_types: ["skipped-type"] },
+];
+check("pending type count unions pending resident jobs", pendingTypeCount(typeItems), 4);
+check("pending type count handles no items", pendingTypeCount([]), 0);
 
 const actionUnderlines = [
   { type: "Hyphenised" },
@@ -526,10 +551,12 @@ check("action tags left sums pending resident jobs", pendingActionTagCount(actio
 check("action tags left handles no items", pendingActionTagCount([]), 0);
 
 const queueWithActionCount = makeQueueItem({
-  id: 10, text: "text", status: "queued", tag_count: 5, action_tag_count: 2,
+  id: 10, text: "text", status: "queued", tag_count: 5, tag_types: ["romanism"], action_tag_count: 2,
 }, 1);
 check("queue item stores action tag count", queueWithActionCount.action_tag_count, 2);
+check("queue item stores tag types", queueWithActionCount.tag_types, ["romanism"]);
 check("queue item defaults missing action tag count", makeQueueItem({ id: 11 }, 2).action_tag_count, 0);
+check("queue item defaults missing tag types", makeQueueItem({ id: 11 }, 2).tag_types, []);
 
 // --- fetch next batch button --------------------------------------------
 check("fetch button enabled when idle", nextBatchButtonState(false, false),
