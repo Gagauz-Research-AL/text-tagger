@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import server
-from backlog import JsonBacklogRepository
+from backlog import SqliteBacklogRepository
 
 
 def make_task(file_name="doc.txt", page_nr=0, sentence_index=1, text="Hello world"):
@@ -49,10 +49,11 @@ class ServerEndpointsTest(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.path = Path(self.tmp.name) / "backlog.json"
-        server.repo = JsonBacklogRepository(self.path)
+        self.path = Path(self.tmp.name) / "backlog.sqlite3"
+        server.repo = SqliteBacklogRepository(self.path)
 
     def tearDown(self):
+        server.repo.close()
         self.tmp.cleanup()
 
     def request(self, method, path, payload=None):
@@ -512,8 +513,14 @@ class ServerEndpointsTest(unittest.TestCase):
         self.assertEqual(stored["version"], before["version"])
         self.assertEqual(stored["updated_at"], before["updated_at"])
 
-        reloaded = JsonBacklogRepository(self.path)
-        self.assertEqual(reloaded.get_job(1)["predictions"][0]["score"], 0.91)
+        reloaded = SqliteBacklogRepository(self.path)
+        try:
+            self.assertEqual(
+                reloaded.get_job(1)["predictions"][0]["score"],
+                0.91,
+            )
+        finally:
+            reloaded.close()
 
     def test_import_is_idempotent_and_supports_task_ids(self):
         status, body = self.request("POST", "/api/projects/1/import", [make_task()])

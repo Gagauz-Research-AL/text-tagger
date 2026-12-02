@@ -10,7 +10,7 @@ Connect the `text-tagger` frontend to the real `ranker_server` backend (Data Pro
 To maintain separation of concerns, a Repository pattern will be used to handle the backlog.
 
 - **`IBacklogRepository`**: Interface defining `add_tasks`, `get_jobs`, `get_job`, and `update_status`.
-- **`JsonBacklogRepository`**: Minimalist JSON implementation tracking:
+- **`SqliteBacklogRepository`**: SQLite implementation tracking:
     - `id`, `text`, `underlines`, `status`.
     - `updated_at`: Timestamp of the last modification.
     - `version`: Incrementing counter for edits.
@@ -37,6 +37,6 @@ The `server.py` will act as a bridge between the `ranker_server` and the Vue UI.
 
 ## 3. Verification Steps
 1. **Connectivity**: Verify `ranker_server` can successfully push tasks to the proxy.
-2. **Persistence**: Verify tasks are saved to and loaded from the JSON backlog.
+2. **Persistence**: Verify tasks are saved to and loaded from the SQLite backlog.
 3. **Analytics**: Verify that `/predict` is used to generate underlines in the UI.
 4. **Loop Closure**: Verify that "Approve" in the UI triggers a `/webhook` call and updates the ranker's internal state.

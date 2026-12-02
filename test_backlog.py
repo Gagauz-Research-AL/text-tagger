@@ -1,11 +1,13 @@
 import json
+import sqlite3
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from backlog import (
-    JsonBacklogRepository,
+    SqliteBacklogRepository,
     log_review_failure,
     make_source_key,
     review_text_preview,
@@ -41,10 +43,11 @@ def make_task(file_name="doc.txt", page_nr=0, sentence_index=1, text="Hello worl
 class BacklogRepositoryTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.path = Path(self.tmp.name) / "backlog.json"
-        self.repo = JsonBacklogRepository(self.path)
+        self.path = Path(self.tmp.name) / "backlog.sqlite3"
+        self.repo = SqliteBacklogRepository(self.path)
 
     def tearDown(self):
+        self.repo.close()
         self.tmp.cleanup()
 
     def test_import_preserves_full_data_and_assigns_numeric_id(self):
@@ -191,12 +194,18 @@ class BacklogRepositoryTest(unittest.TestCase):
     def test_idempotency_survives_reload(self):
         self.repo.add_tasks([make_task()])
 
-        reloaded = JsonBacklogRepository(self.path)
-        result = reloaded.add_tasks([make_task()])
+        reloaded = SqliteBacklogRepository(self.path)
+        try:
+            result = reloaded.add_tasks([make_task()])
 
-        self.assertEqual(result["task_count"], 0)
-        self.assertEqual(len(reloaded.get_jobs()), 1)
-        self.assertEqual(reloaded.get_job(1)["source_key"], make_source_key(make_task()["data"]))
+            self.assertEqual(result["task_count"], 0)
+            self.assertEqual(len(reloaded.get_jobs()), 1)
+            self.assertEqual(
+                reloaded.get_job(1)["source_key"],
+                make_source_key(make_task()["data"]),
+            )
+        finally:
+            reloaded.close()
 
     def test_separate_import_batches_append_in_fifo_order(self):
         self.repo.add_tasks([
@@ -227,32 +236,117 @@ class BacklogRepositoryTest(unittest.TestCase):
         self.assertEqual(total_predictions, 2)
         self.assertTrue(tasks[0]["data"]["raw_text"])
 
-    def test_legacy_backlog_is_migrated(self):
-        legacy = {
-            "job-101": {
-                "id": "job-101",
-                "text": "Legacy text",
-                "status": "approved",
-                "version": 2,
-                "updated_at": "2026-11-05T17:13:35.572731",
-            },
-            "job-201": {
-                "id": "job-201",
-                "text": "Second legacy text",
-                "status": "queued",
-                "version": 1,
-                "updated_at": "2026-11-05T17:14:55.197649",
-            },
-        }
-        self.path.write_text(json.dumps(legacy), encoding="utf-8")
+    def test_fresh_database_initializes_schema_and_metadata(self):
+        self.assertTrue(self.path.exists())
 
-        migrated = JsonBacklogRepository(self.path)
-        jobs = migrated.get_jobs()
+        with sqlite3.connect(self.path) as conn:
+            tables = {
+                row[0] for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                )
+            }
+            indexes = {
+                row[0] for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'index'"
+                )
+            }
+            meta = conn.execute(
+                "SELECT schema_version, next_id FROM backlog_meta WHERE id = 1"
+            ).fetchone()
 
-        self.assertEqual([job["id"] for job in jobs], [1, 2])
-        self.assertEqual(jobs[0]["status"], "approved")
-        self.assertEqual(migrated.get_job(1)["legacy_id"], "job-101")
-        self.assertEqual(task_text(migrated.get_job(1)), "Legacy text")
+        self.assertEqual(tables, {"backlog_meta", "tasks"})
+        self.assertIn("idx_tasks_source_key", indexes)
+        self.assertIn("idx_tasks_status", indexes)
+        self.assertEqual(meta, (2, 1))
+        self.assertEqual(self.repo.get_jobs(), [])
+
+    def test_backlog_json_is_not_read_or_required(self):
+        legacy_path = Path(self.tmp.name) / "backlog.json"
+        legacy_path.write_text(json.dumps({
+            "job-101": {"id": "job-101", "text": "Legacy text"},
+        }), encoding="utf-8")
+        db_path = Path(self.tmp.name) / "fresh.sqlite3"
+
+        repo = SqliteBacklogRepository(db_path)
+        try:
+            self.assertEqual(repo.get_jobs(), [])
+            result = repo.add_tasks([make_task()])
+            self.assertEqual(result["task_ids"], [1])
+        finally:
+            repo.close()
+
+    def test_task_rows_round_trip_to_task_dictionaries(self):
+        task = make_task(extra_field={"nested": True})
+        self.repo.add_tasks([task])
+
+        with sqlite3.connect(self.path) as conn:
+            row = conn.execute(
+                """
+                SELECT id, source_key, data, predictions, status, version,
+                       created_at, updated_at
+                FROM tasks
+                WHERE id = 1
+                """
+            ).fetchone()
+
+        self.assertEqual(row[0], 1)
+        self.assertEqual(row[1], make_source_key(task["data"]))
+        self.assertEqual(json.loads(row[2]), task["data"])
+        self.assertEqual(json.loads(row[3]), task["predictions"])
+        self.assertEqual(row[4:6], ("queued", 1))
+        self.assertEqual(row[6], row[7])
+
+        stored = self.repo.get_job(1)
+        self.assertEqual(stored["data"], task["data"])
+        self.assertEqual(stored["predictions"], task["predictions"])
+        self.assertEqual(stored["source_key"], make_source_key(task["data"]))
+
+    def test_ids_advance_from_metadata_next_id(self):
+        with sqlite3.connect(self.path) as conn:
+            conn.execute("UPDATE backlog_meta SET next_id = 41 WHERE id = 1")
+
+        result = self.repo.add_tasks([make_task(sentence_index=41)])
+
+        self.assertEqual(result["task_ids"], [41])
+        self.assertEqual(self.repo.get_job(41)["id"], 41)
+
+    def test_reopen_persists_tasks_and_status(self):
+        self.repo.add_tasks([make_task(text="Persisted")])
+        self.repo.update_status(1, "approved")
+
+        reloaded = SqliteBacklogRepository(self.path)
+        try:
+            self.assertEqual(reloaded.get_job(1)["status"], "approved")
+            self.assertEqual(task_text(reloaded.get_job(1)), "Persisted")
+        finally:
+            reloaded.close()
+
+    def test_concurrent_imports_are_serialized(self):
+        errors = []
+
+        def import_one(index):
+            try:
+                self.repo.add_tasks([
+                    make_task(sentence_index=100 + index, text=f"Text {index}"),
+                ])
+            except Exception as error:
+                errors.append(error)
+
+        threads = [
+            threading.Thread(target=import_one, args=(index,))
+            for index in range(8)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=5)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(self.repo.get_jobs()), 8)
+        self.assertEqual(
+            [job["id"] for job in self.repo.get_jobs()],
+            list(range(1, 9)),
+        )
 
     def test_known_tag_types_include_all_statuses_and_skip_malformed(self):
         self.repo.add_tasks([
@@ -450,8 +544,11 @@ class BacklogRepositoryTest(unittest.TestCase):
         self.assertEqual(task_tags(job)[0]["right_pos"], len(corrected_text))
         self.assertEqual(task_tags(job)[0]["original"], corrected_text)
 
-        reloaded = JsonBacklogRepository(self.path)
-        self.assertEqual(task_text(reloaded.get_job(1)), corrected_text)
+        reloaded = SqliteBacklogRepository(self.path)
+        try:
+            self.assertEqual(task_text(reloaded.get_job(1)), corrected_text)
+        finally:
+            reloaded.close()
 
     def test_task_tags_can_use_corrected_text_for_offsets(self):
         raw = "Bolivi-ya, Burkina-Faso, Gvine-ya, Nika-ragua, Şri-Lanka"
@@ -547,8 +644,14 @@ class BacklogRepositoryTest(unittest.TestCase):
         self.assertEqual(stored["version"], before["version"])
         self.assertEqual(stored["updated_at"], before["updated_at"])
 
-        reloaded = JsonBacklogRepository(self.path)
-        self.assertEqual(reloaded.get_job(1)["predictions"][0]["score"], 0.91)
+        reloaded = SqliteBacklogRepository(self.path)
+        try:
+            self.assertEqual(
+                reloaded.get_job(1)["predictions"][0]["score"],
+                0.91,
+            )
+        finally:
+            reloaded.close()
 
     def test_update_score_ignores_missing_or_malformed_predictions(self):
         missing = make_task(sentence_index=1)
@@ -570,13 +673,15 @@ class BacklogRepositoryTest(unittest.TestCase):
         self.repo.add_tasks([make_task()])
 
         with patch.object(
-            self.repo, "_save_unlocked", wraps=self.repo._save_unlocked,
+            self.repo,
+            "_save_task_unlocked",
+            wraps=self.repo._save_task_unlocked,
         ) as save:
             self.assertTrue(self.repo.update_score(1, 0.25))
             save.assert_not_called()
 
             self.assertTrue(self.repo.update_score(1, 0.91))
-            save.assert_called_once_with()
+            save.assert_called_once()
 
     def test_update_score_rejects_invalid_and_non_finite_scores(self):
         self.repo.add_tasks([make_task()])

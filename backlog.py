@@ -3,7 +3,7 @@
 import json
 import logging
 import math
-import os
+import sqlite3
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -224,156 +224,154 @@ def task_action_tag_count(task, action_tags):
     return tags_action_count(task_tags(task), action_tags)
 
 
-class JsonBacklogRepository:
+class SqliteBacklogRepository:
     SCHEMA_VERSION = 2
 
     def __init__(self, path):
         self.path = Path(path)
         self.lock = threading.RLock()
-        self.data = {
-            "schema_version": self.SCHEMA_VERSION,
-            "next_id": 1,
-            "tasks": {},
-        }
-        self._source_index = {}
-        self._load()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(
+            str(self.path),
+            timeout=5,
+            check_same_thread=False,
+        )
+        self.conn.row_factory = sqlite3.Row
+        self._initialize()
 
-    def _load(self):
-        if not self.path.exists():
-            return
+    def _initialize(self):
+        with self.lock:
+            self.conn.execute("PRAGMA journal_mode=WAL")
+            self.conn.execute("PRAGMA synchronous=NORMAL")
+            self.conn.execute("PRAGMA busy_timeout=5000")
+            with self.conn:
+                self.conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS backlog_meta (
+                        id INTEGER PRIMARY KEY CHECK (id = 1),
+                        schema_version INTEGER NOT NULL,
+                        next_id INTEGER NOT NULL
+                    )
+                    """
+                )
+                self.conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS tasks (
+                        id INTEGER PRIMARY KEY,
+                        source_key TEXT,
+                        data TEXT NOT NULL,
+                        predictions TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        version INTEGER NOT NULL,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )
+                    """
+                )
+                self.conn.execute(
+                    """
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_source_key
+                        ON tasks(source_key)
+                        WHERE source_key IS NOT NULL
+                    """
+                )
+                self.conn.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS idx_tasks_status
+                        ON tasks(status)
+                    """
+                )
+                self.conn.execute(
+                    """
+                    INSERT OR IGNORE INTO backlog_meta
+                        (id, schema_version, next_id)
+                    VALUES (1, ?, 1)
+                    """,
+                    (self.SCHEMA_VERSION,),
+                )
+
+    @staticmethod
+    def _encode_json(value):
+        return json.dumps(value, ensure_ascii=False)
+
+    @staticmethod
+    def _decode_json(value, default):
         try:
-            with open(self.path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-        except Exception as e:
-            logger.error("Failed to load backlog: %s", e)
-            return
-        if not isinstance(raw, dict):
-            logger.error("Backlog root must be an object; ignoring %s", self.path)
-            return
+            return json.loads(value)
+        except (TypeError, ValueError) as e:
+            logger.error("Failed to decode stored task JSON: %s", e)
+            return default
 
-        if raw.get("schema_version") == self.SCHEMA_VERSION and isinstance(raw.get("tasks"), dict):
-            self.data = {
-                "schema_version": self.SCHEMA_VERSION,
-                "next_id": raw.get("next_id", 1),
-                "tasks": raw["tasks"],
-            }
-            changed = self._normalize_tasks()
-        else:
-            self._migrate_legacy(raw)
-            changed = True
-
-        self._rebuild_source_index()
-        if changed:
-            self._save_unlocked()
-
-    def _normalize_tasks(self):
-        changed = False
-        tasks = {}
-        max_id = 0
-        for key, task in self.data["tasks"].items():
-            if not isinstance(task, dict):
-                changed = True
-                continue
-            try:
-                tid = int(task.get("id", key))
-            except (TypeError, ValueError):
-                changed = True
-                continue
-            if task.get("id") != tid:
-                task["id"] = tid
-                changed = True
-            for field, default in (
-                ("data", {}),
-                ("predictions", []),
-                ("status", "queued"),
-                ("version", 1),
-            ):
-                if field not in task:
-                    task[field] = default
-                    changed = True
-            if not task.get("created_at"):
-                task["created_at"] = task.get("updated_at") or utc_now()
-                changed = True
-            if not task.get("updated_at"):
-                task["updated_at"] = task["created_at"]
-                changed = True
-            if "source_key" not in task:
-                task["source_key"] = make_source_key(task["data"])
-                changed = True
-            tasks[str(tid)] = task
-            max_id = max(max_id, tid)
-        if len(tasks) != len(self.data["tasks"]):
-            changed = True
-        self.data["tasks"] = tasks
-        try:
-            next_id = int(self.data.get("next_id", 1))
-        except (TypeError, ValueError):
-            next_id = 1
-        normalized_next_id = max(next_id, max_id + 1, 1)
-        if normalized_next_id != next_id:
-            changed = True
-        self.data["next_id"] = normalized_next_id
-        return changed
-
-    def _migrate_legacy(self, raw):
-        tasks = {}
-        next_id = 1
-        for key, record in raw.items():
-            if not isinstance(record, dict):
-                continue
-            if isinstance(record.get("data"), dict):
-                data = record["data"]
-                predictions = record.get("predictions") or []
-                source_key = record.get("source_key")
-                created_at = record.get("created_at")
-                updated_at = record.get("updated_at")
-                status = record.get("status", "queued")
-                version = record.get("version", 1)
-            else:
-                data = {"raw_text": record.get("text", "")}
-                predictions = []
-                source_key = None
-                created_at = record.get("created_at") or record.get("updated_at")
-                updated_at = record.get("updated_at") or created_at
-                status = record.get("status", "queued")
-                version = record.get("version", 1)
-
-            tid = next_id
-            next_id += 1
-            tasks[str(tid)] = {
-                "id": tid,
-                "legacy_id": str(key),
-                "source_key": source_key if source_key is not None else make_source_key(data),
-                "data": data,
-                "predictions": predictions if isinstance(predictions, list) else [],
-                "status": status if status in VALID_STATUSES else "queued",
-                "version": int(version) if isinstance(version, int) else 1,
-                "created_at": created_at or utc_now(),
-                "updated_at": updated_at or created_at or utc_now(),
-            }
-        self.data = {
-            "schema_version": self.SCHEMA_VERSION,
-            "next_id": next_id,
-            "tasks": tasks,
+    @classmethod
+    def _row_to_task(cls, row):
+        data = cls._decode_json(row["data"], {})
+        if not isinstance(data, dict):
+            data = {}
+        predictions = cls._decode_json(row["predictions"], [])
+        if not isinstance(predictions, list):
+            predictions = []
+        return {
+            "id": int(row["id"]),
+            "source_key": row["source_key"],
+            "data": data,
+            "predictions": predictions,
+            "status": row["status"],
+            "version": int(row["version"]),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
         }
 
-    def _rebuild_source_index(self):
-        index = {}
-        for key, task in self.data["tasks"].items():
-            source_key = task.get("source_key")
-            if source_key:
-                index.setdefault(source_key, str(task.get("id", key)))
-        self._source_index = index
+    @staticmethod
+    def _coerce_job_id(job_id):
+        if isinstance(job_id, bool):
+            return None
+        if isinstance(job_id, int):
+            return job_id
+        if isinstance(job_id, str) and job_id.isdigit():
+            return int(job_id)
+        return None
 
-    def _save_unlocked(self):
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_path = self.path.with_name(f".{self.path.name}.tmp")
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(self.data, f, indent=2, ensure_ascii=False)
-            os.replace(tmp_path, self.path)
-        except Exception as e:
-            logger.error("Failed to save backlog: %s", e)
+    def _get_task_unlocked(self, job_id):
+        tid = self._coerce_job_id(job_id)
+        if tid is None:
+            return None
+        row = self.conn.execute(
+            """
+            SELECT id, source_key, data, predictions, status, version,
+                   created_at, updated_at
+            FROM tasks
+            WHERE id = ?
+            """,
+            (tid,),
+        ).fetchone()
+        return self._row_to_task(row) if row else None
+
+    def _save_task_unlocked(self, task):
+        self.conn.execute(
+            """
+            UPDATE tasks
+            SET source_key = ?, data = ?, predictions = ?, status = ?,
+                version = ?, created_at = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                task.get("source_key"),
+                self._encode_json(task.get("data")),
+                self._encode_json(task.get("predictions")),
+                task.get("status", "queued"),
+                int(task.get("version", 1)),
+                task.get("created_at"),
+                task.get("updated_at"),
+                int(task["id"]),
+            ),
+        )
+
+    def close(self):
+        with self.lock:
+            conn = self.conn
+            self.conn = None
+        if conn is not None:
+            conn.close()
 
     def add_tasks(self, tasks):
         if not isinstance(tasks, list):
@@ -388,47 +386,74 @@ class JsonBacklogRepository:
         now = utc_now()
 
         with self.lock:
-            for item in tasks:
-                if not isinstance(item, dict) or not isinstance(item.get("data"), dict):
-                    skipped += 1
-                    logger.warning("Skipping import item without a data object")
-                    continue
+            with self.conn:
+                row = self.conn.execute(
+                    "SELECT next_id FROM backlog_meta WHERE id = 1"
+                ).fetchone()
+                next_id = int(row["next_id"]) if row else 1
 
-                data = item["data"]
-                predictions = item.get("predictions")
-                if not isinstance(predictions, list):
-                    predictions = []
-
-                source_key = make_source_key(data)
-                if source_key is not None:
-                    existing_id = self._source_index.get(source_key)
-                    if existing_id is not None:
-                        duplicates += 1
-                        task_ids.append(int(existing_id) if str(existing_id).isdigit() else existing_id)
+                for item in tasks:
+                    if not isinstance(item, dict) or not isinstance(item.get("data"), dict):
+                        skipped += 1
+                        logger.warning("Skipping import item without a data object")
                         continue
 
-                tid = int(self.data["next_id"])
-                self.data["next_id"] = tid + 1
-                task = {
-                    "id": tid,
-                    "source_key": source_key,
-                    "data": data,
-                    "predictions": predictions,
-                    "status": "queued",
-                    "version": 1,
-                    "created_at": now,
-                    "updated_at": now,
-                }
-                self.data["tasks"][str(tid)] = task
-                if source_key is not None:
-                    self._source_index[source_key] = str(tid)
-                created += 1
-                predictions_added += len(predictions)
-                task_ids.append(tid)
-                created_tasks.append(task)
+                    data = item["data"]
+                    predictions = item.get("predictions")
+                    if not isinstance(predictions, list):
+                        predictions = []
 
-            if created:
-                self._save_unlocked()
+                    source_key = make_source_key(data)
+                    if source_key is not None:
+                        existing = self.conn.execute(
+                            "SELECT id FROM tasks WHERE source_key = ?",
+                            (source_key,),
+                        ).fetchone()
+                        if existing is not None:
+                            duplicates += 1
+                            task_ids.append(int(existing["id"]))
+                            continue
+
+                    tid = next_id
+                    next_id += 1
+                    task = {
+                        "id": tid,
+                        "source_key": source_key,
+                        "data": data,
+                        "predictions": predictions,
+                        "status": "queued",
+                        "version": 1,
+                        "created_at": now,
+                        "updated_at": now,
+                    }
+                    self.conn.execute(
+                        """
+                        INSERT INTO tasks
+                            (id, source_key, data, predictions, status, version,
+                             created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            task["id"],
+                            task["source_key"],
+                            self._encode_json(task["data"]),
+                            self._encode_json(task["predictions"]),
+                            task["status"],
+                            task["version"],
+                            task["created_at"],
+                            task["updated_at"],
+                        ),
+                    )
+                    created += 1
+                    predictions_added += len(predictions)
+                    task_ids.append(tid)
+                    created_tasks.append(task)
+
+                if created:
+                    self.conn.execute(
+                        "UPDATE backlog_meta SET next_id = ? WHERE id = 1",
+                        (next_id,),
+                    )
 
         for task in created_tasks:
             _log_review("imported", task)
@@ -449,13 +474,6 @@ class JsonBacklogRepository:
             "skipped_count": skipped,
         }
 
-    def _sorted_tasks(self):
-        def sort_key(item):
-            key = str(item[0])
-            return (0, int(key)) if key.isdigit() else (1, key)
-
-        return [task for _, task in sorted(self.data["tasks"].items(), key=sort_key)]
-
     @staticmethod
     def _job_summary(task, action_required_tags=None):
         return {
@@ -473,27 +491,53 @@ class JsonBacklogRepository:
 
     def get_jobs_window(self, offset, limit, action_required_tags=None):
         with self.lock:
-            tasks = self._sorted_tasks()
-            total = len(tasks)
+            total = self.conn.execute(
+                "SELECT COUNT(*) FROM tasks"
+            ).fetchone()[0]
             start = max(0, offset)
             if limit is None:
-                selected = tasks[start:]
+                rows = self.conn.execute(
+                    """
+                    SELECT id, source_key, data, predictions, status, version,
+                           created_at, updated_at
+                    FROM tasks
+                    ORDER BY id
+                    LIMIT -1 OFFSET ?
+                    """,
+                    (start,),
+                ).fetchall()
             else:
-                selected = tasks[start:start + max(0, limit)]
+                rows = self.conn.execute(
+                    """
+                    SELECT id, source_key, data, predictions, status, version,
+                           created_at, updated_at
+                    FROM tasks
+                    ORDER BY id
+                    LIMIT ? OFFSET ?
+                    """,
+                    (max(0, limit), start),
+                ).fetchall()
+            selected = [self._row_to_task(row) for row in rows]
 
-            first_pending_offset = next(
-                (
-                    index for index, task in enumerate(tasks)
-                    if task.get("status", "queued") not in ("approved", "skipped")
-                ),
-                None,
-            )
-            latest_id = 0
-            for task in tasks:
-                try:
-                    latest_id = max(latest_id, int(task.get("id")))
-                except (TypeError, ValueError):
-                    continue
+            pending = self.conn.execute(
+                """
+                SELECT id FROM tasks
+                WHERE status NOT IN ('approved', 'skipped')
+                ORDER BY id
+                LIMIT 1
+                """
+            ).fetchone()
+            first_pending_offset = None
+            if pending is not None:
+                first_pending_offset = self.conn.execute(
+                    "SELECT COUNT(*) FROM tasks WHERE id < ?",
+                    (pending["id"],),
+                ).fetchone()[0]
+
+            latest = self.conn.execute(
+                "SELECT MAX(id) FROM tasks"
+            ).fetchone()[0]
+            latest_id = int(latest) if latest is not None else 0
 
             return (
                 [self._job_summary(task, action_required_tags) for task in selected],
@@ -504,12 +548,19 @@ class JsonBacklogRepository:
 
     def get_job(self, job_id):
         with self.lock:
-            task = self.data["tasks"].get(str(job_id))
-            return dict(task) if task else None
+            return self._get_task_unlocked(job_id)
 
     def get_tasks(self):
         with self.lock:
-            tasks = [dict(task) for task in self._sorted_tasks()]
+            rows = self.conn.execute(
+                """
+                SELECT id, source_key, data, predictions, status, version,
+                       created_at, updated_at
+                FROM tasks
+                ORDER BY id
+                """
+            ).fetchall()
+            tasks = [self._row_to_task(row) for row in rows]
             total_annotations = sum(1 for task in tasks if task.get("status") == "approved")
             total_predictions = sum(len(task.get("predictions") or []) for task in tasks)
             return tasks, total_annotations, total_predictions
@@ -519,14 +570,15 @@ class JsonBacklogRepository:
             return False
         log_label = None
         with self.lock:
-            task = self.data["tasks"].get(str(job_id))
+            task = self._get_task_unlocked(job_id)
             if not task:
                 return False
             previous = task.get("status", "queued")
             task["status"] = status
             task["version"] = int(task.get("version", 1)) + 1
             task["updated_at"] = utc_now()
-            self._save_unlocked()
+            with self.conn:
+                self._save_task_unlocked(task)
             if previous != status:
                 log_label = log_status or status
                 if log_status is None and status == "queued":
@@ -542,7 +594,7 @@ class JsonBacklogRepository:
         if not is_valid_score(score):
             return False
         with self.lock:
-            task = self.data["tasks"].get(str(job_id))
+            task = self._get_task_unlocked(job_id)
             if not task:
                 return False
             predictions = task.get("predictions")
@@ -555,13 +607,16 @@ class JsonBacklogRepository:
             if previous == score and not isinstance(previous, bool):
                 return True
             prediction["score"] = score
-            self._save_unlocked()
+            with self.conn:
+                self._save_task_unlocked(task)
             return True
 
     def get_known_tag_types(self):
         with self.lock:
             types = set()
-            for task in self.data["tasks"].values():
+            rows = self.conn.execute("SELECT data FROM tasks").fetchall()
+            for row in rows:
+                task = {"data": self._decode_json(row["data"], {})}
                 for tag in task_tags(task):
                     tag_type = tag.get("type")
                     if tag_type:
@@ -572,7 +627,7 @@ class JsonBacklogRepository:
         if not isinstance(tags, list):
             return None
         with self.lock:
-            task = self.data["tasks"].get(str(job_id))
+            task = self._get_task_unlocked(job_id)
             if not task:
                 return None
             data = task.get("data")
@@ -583,14 +638,15 @@ class JsonBacklogRepository:
             data["tags"] = normalized
             task["version"] = int(task.get("version", 1)) + 1
             task["updated_at"] = utc_now()
-            self._save_unlocked()
+            with self.conn:
+                self._save_task_unlocked(task)
             return normalized
 
     def update_review(self, job_id, tags, corrected_text):
         if not isinstance(corrected_text, str):
             return None
         with self.lock:
-            task = self.data["tasks"].get(str(job_id))
+            task = self._get_task_unlocked(job_id)
             if not task:
                 return None
             data = task.get("data")
@@ -612,5 +668,6 @@ class JsonBacklogRepository:
             data["corrected_text"] = corrected_text
             task["version"] = int(task.get("version", 1)) + 1
             task["updated_at"] = utc_now()
-            self._save_unlocked()
+            with self.conn:
+                self._save_task_unlocked(task)
             return normalized

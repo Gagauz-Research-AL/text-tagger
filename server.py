@@ -10,7 +10,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from backlog import JsonBacklogRepository, is_valid_score, log_review_failure, tag_types, tags_action_count, task_tags, task_text, utc_now
+from backlog import SqliteBacklogRepository, is_valid_score, log_review_failure, tag_types, tags_action_count, task_tags, task_text, utc_now
 
 # Configure Logging
 logging.basicConfig(
@@ -30,7 +30,7 @@ RANKER_SERVER_URL = os.environ.get(
 PROJECT_ID = "1"
 PROJECT_ID_INT = int(PROJECT_ID)
 ANNOTATOR_ID = 1
-BACKLOG_FILE = Path(os.environ.get("BACKLOG_FILE", "/app/backlog.json"))
+BACKLOG_DB = Path(os.environ.get("BACKLOG_DB", "/app/backlog.sqlite3"))
 TAG_RULES_FILE = Path(os.environ.get(
     "TAG_RULES_FILE",
     str(Path(__file__).parent / "tag_rules.json"),
@@ -148,8 +148,8 @@ TYPES = {
     ".woff2": "font/woff2",
 }
 
-repo = JsonBacklogRepository(BACKLOG_FILE)
-logger.info("Backlog file: %s", BACKLOG_FILE)
+repo = SqliteBacklogRepository(BACKLOG_DB)
+logger.info("Backlog database: %s", BACKLOG_DB)
 
 
 def proxy_request(path, method="GET", data=None, timeout=5):

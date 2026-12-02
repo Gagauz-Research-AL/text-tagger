@@ -2,7 +2,7 @@
 
 ## For humans
 
-`text-tagger` is a focused human-review interface and a drop-in replacement for the Label Studio API surface used by the upstream ranker. It gives reviewers a fast way to inspect ranked sentences, edit or add tags, and approve or reject items. It runs as a small proxy with a built-in Vue UI and persists the queue in a local JSON file.
+`text-tagger` is a focused human-review interface and a drop-in replacement for the Label Studio API surface used by the upstream ranker. It gives reviewers a fast way to inspect ranked sentences, edit or add tags, and approve or reject items. It runs as a small proxy with a built-in Vue UI and persists the queue in a local SQLite database.
 
 Run the proxy and ranking service together:
 
@@ -15,7 +15,7 @@ Open <http://localhost:8080>. The first run builds the proxy image, pulls the ra
 For local development:
 
 ```bash
-BACKLOG_FILE=./backlog.json python3 server.py --host 127.0.0.1 --port 8080
+BACKLOG_DB=./backlog.sqlite3 python3 server.py --host 127.0.0.1 --port 8080
 ```
 
 Tests:
@@ -31,7 +31,7 @@ node static/logic.test.js
 
 ### What this repository is
 
-A dependency-light Python HTTP proxy and a static Vue 3 UI for reviewing sentence-level text-tagging tasks. It exposes the compatibility API subset needed by an upstream ranking service, stores tasks in a single JSON backlog, and sends review decisions back upstream.
+A dependency-light Python HTTP proxy and a static Vue 3 UI for reviewing sentence-level text-tagging tasks. It exposes the compatibility API subset needed by an upstream ranking service, stores tasks in a local SQLite backlog, and sends review decisions back upstream.
 
 No frontend build step is required. `static/index.html` loads Vue and the shared UI logic directly.
 
@@ -40,7 +40,7 @@ No frontend build step is required. `static/index.html` loads Vue and the shared
 | Path | Purpose |
 | --- | --- |
 | `server.py` | HTTP server, static file serving, upstream proxy, API implementation |
-| `backlog.py` | JSON persistence, idempotent imports, pagination, tags, status updates |
+| `backlog.py` | SQLite persistence, idempotent imports, pagination, tags, status updates |
 | `static/index.html` | Vue application and styling |
 | `static/logic.js` | Pure edit/windowing/tag-formatting helpers |
 | `static/logic.test.js` | Node test suite for `logic.js` |
@@ -54,39 +54,32 @@ No frontend build step is required. `static/index.html` loads Vue and the shared
 
 ### Persistence model
 
-`JsonBacklogRepository` uses schema version `2`:
+`SqliteBacklogRepository` uses schema version `2`. The database contains root
+metadata plus one row per task; logical task objects keep the same shape as
+before, with `data` and `predictions` stored as JSON text.
 
-```json
-{
-  "schema_version": 2,
-  "next_id": 1,
-  "tasks": {
-    "1": {
-      "id": 1,
-      "source_key": "[\"file.pdf\",\"0\",\"1\"]",
-      "data": {
-        "raw_text": "...",
-        "file_name": "file.pdf",
-        "page_nr": 0,
-        "sentence_index": 1,
-        "tags": [
-          {
-            "left_pos": 0,
-            "right_pos": 5,
-            "type": "spelling",
-            "candidates": ["..."]
-          }
-        ]
-      },
-      "predictions": [],
-      "status": "queued",
-      "version": 1,
-      "created_at": "ISO-8601",
-      "updated_at": "ISO-8601"
-    }
-  }
-}
+```sql
+CREATE TABLE backlog_meta (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    schema_version INTEGER NOT NULL,
+    next_id INTEGER NOT NULL
+);
+
+CREATE TABLE tasks (
+    id INTEGER PRIMARY KEY,
+    source_key TEXT,
+    data TEXT NOT NULL,
+    predictions TEXT NOT NULL,
+    status TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 ```
+
+The database also has a unique `source_key` index (excluding nulls) and a
+`status` index. `schema_version` starts at `2`; `next_id` starts at `1` and is
+the source of new task IDs.
 
 Rules and invariants:
 
@@ -102,13 +95,13 @@ Rules and invariants:
 - Approval persists `corrected_text` locally; `raw_text` remains the original source. The UI and tag normalization prefer `corrected_text`, so reopened approved jobs keep corrected offsets aligned with the corrected text.
 - Invalid and out-of-range tags are ignored during normalization; overlapping tags are preserved.
 - New batches are appended in arrival order. Prediction score is displayed but does not reorder the backlog.
-- Writes use a lock and atomic file replacement.
+- Writes update individual task rows inside one transaction, using WAL mode, `synchronous=NORMAL`, and a process-local lock.
 
 ### Configuration
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `BACKLOG_FILE` | `/app/backlog.json`; image sets `/data/backlog.json` | Backlog JSON path |
+| `BACKLOG_DB` | `/app/backlog.sqlite3`; image sets `/data/backlog.sqlite3` | Backlog SQLite path |
 | `PAGE_SIZE` | `5` | UI rows per page |
 | `PRELOAD_PAGES` | `2` | Pages held in the client window |
 | `TAG_RULES_FILE` | `tag_rules.json` next to `server.py` | Tag filtering config |
@@ -145,14 +138,14 @@ docker compose down -v
 
 ### Manual Docker run
 
-If you build/run the image without Compose, mount a persistent volume at `/data` and keep `BACKLOG_FILE=/data/backlog.json`:
+If you build/run the image without Compose, mount a persistent volume at `/data` and keep `BACKLOG_DB=/data/backlog.sqlite3`:
 
 ```bash
 docker build -t text-tagger .
 docker run -d --name text-tagger-container \
   -p 8080:8080 \
   -v text-tagger-data:/data \
-  -e BACKLOG_FILE=/data/backlog.json \
+  -e BACKLOG_DB=/data/backlog.sqlite3 \
   text-tagger
 ```
 
@@ -270,6 +263,6 @@ The proxy does not require the upstream service to understand tag metadata. Unsu
 
 - No authentication or authorization; intended for a trusted network.
 - Fixed project ID `1`.
-- Single JSON-file store; not designed for multiple proxy instances sharing a backlog.
+- Single SQLite store; not designed for multiple proxy instances sharing a backlog.
 - Polling is fixed at five seconds.
 - The token-refresh endpoint returns a placeholder value.

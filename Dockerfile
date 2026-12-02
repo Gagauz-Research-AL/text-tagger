@@ -7,7 +7,7 @@ RUN mkdir -p /data
 COPY tagger.py mock_data.py server.py backlog.py tag_rules.json tag_color_config.json ./
 COPY static/ static/
 
-ENV BACKLOG_FILE=/data/backlog.json
+ENV BACKLOG_DB=/data/backlog.sqlite3
 VOLUME ["/data"]
 
 EXPOSE 8080
