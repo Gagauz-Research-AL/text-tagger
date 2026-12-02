@@ -68,14 +68,19 @@ class ServerEndpointsTest(unittest.TestCase):
             req.add_header("Content-Type", "application/json")
         try:
             with urllib.request.urlopen(req, timeout=5) as response:
-                return (
-                    response.getcode(),
-                    json.loads(response.read().decode()),
-                    response.headers,
-                )
+                raw = response.read().decode()
+                try:
+                    body = json.loads(raw) if raw else {}
+                except json.JSONDecodeError:
+                    body = raw
+                return response.getcode(), body, response.headers
         except urllib.error.HTTPError as e:
-            body = e.read().decode()
-            return e.code, json.loads(body) if body else {}, e.headers
+            raw = e.read().decode()
+            try:
+                body = json.loads(raw) if raw else {}
+            except json.JSONDecodeError:
+                body = raw
+            return e.code, body, e.headers
 
     def test_ui_config_endpoint_returns_pagination_settings(self):
         status, body = self.request("GET", "/api/ui-config")
@@ -342,28 +347,33 @@ class ServerEndpointsTest(unittest.TestCase):
         self.assertEqual(body["message"], "ranker push failed with status 502")
         self.assertEqual(proxy.call_count, 1)
 
-    def test_export_proxies_to_project_scoped_ranker_endpoint(self):
-        entries = [{"original": "First."}, {"original": "Second."}]
-        response = {
-            "result": "ok",
-            "project": "Default",
-            "path": "/data/manual_tagged_corpus.json",
-            "filename": "manual_tagged_corpus.json",
-            "count": 2,
-            "entries": entries,
+    def test_export_proxies_raw_body_and_headers(self):
+        payload = (
+            '{"original":"First."}\n'
+            '{"original":"Ședința."}\n'
+        ).encode()
+        upstream_headers = {
+            "Content-Type": "application/x-future-export; charset=utf-8",
+            "Content-Disposition": 'attachment; filename="future_export.ndjson"',
+            "X-Export-Count": "2",
         }
         with patch.object(
-            server, "proxy_request", return_value=(200, response),
+            server, "proxy_raw_request",
+            return_value=(200, payload, upstream_headers),
         ) as proxy:
             status, body, headers = self.request_with_headers(
                 "POST", "/api/export",
             )
 
         self.assertEqual(status, 200)
-        self.assertEqual(body, entries)
+        self.assertEqual(body, payload.decode())
+        self.assertEqual(
+            headers["Content-Type"],
+            "application/x-future-export; charset=utf-8",
+        )
         self.assertEqual(
             headers["Content-Disposition"],
-            'attachment; filename="manual_tagged_corpus.json"',
+            'attachment; filename="future_export.ndjson"',
         )
         self.assertEqual(headers["X-Export-Count"], "2")
         self.assertEqual(
@@ -372,32 +382,28 @@ class ServerEndpointsTest(unittest.TestCase):
         )
         self.assertEqual(proxy.call_args.kwargs, {"timeout": 10})
 
-    def test_export_missing_entries_is_upstream_failure(self):
-        response = {
-            "result": "ok",
-            "project": "Default",
-            "path": "/data/manual_tagged_corpus.json",
-            "count": 1,
-        }
+    def test_export_non_json_upstream_error(self):
         with patch.object(
-            server, "proxy_request", return_value=(200, response),
+            server,
+            "proxy_raw_request",
+            return_value=(503, b"upstream unavailable", {}),
         ):
             status, body, _ = self.request_with_headers(
                 "POST", "/api/export",
             )
 
-        self.assertEqual(status, 502)
+        self.assertEqual(status, 503)
         self.assertEqual(body["status"], "error")
-        self.assertEqual(body["ranker_status"], 502)
-        self.assertEqual(
-            body["detail"]["message"], "ranker export missing entries",
-        )
+        self.assertEqual(body["ranker_status"], 503)
+        self.assertEqual(body["detail"]["message"], "upstream unavailable")
 
     def test_export_reports_ranker_failure(self):
         with patch.object(
             server,
-            "proxy_request",
-            return_value=(500, {"result": "error", "message": "disk full"}),
+            "proxy_raw_request",
+            return_value=(
+                500, b'{"result": "error", "message": "disk full"}', {},
+            ),
         ):
             status, body = self.request("POST", "/api/export")
 

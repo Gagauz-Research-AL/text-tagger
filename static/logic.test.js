@@ -19,6 +19,7 @@ const {
   makeQueueItem,
   canRejectStatus,
   mergeWindowJobs,
+  downloadNameFromDisposition,
   pageFromInput,
   pendingTagCount,
   actionTagCount,
@@ -522,6 +523,19 @@ check("fetch button disabled while loading window", nextBatchButtonState(false, 
   { disabled: true, label: "Fetch next batch" });
 check("fetch button disabled while both busy", nextBatchButtonState(true, true),
   { disabled: true, label: "Fetching…" });
+
+// --- export download filename -------------------------------------------
+check("download name reads quoted attachment filename",
+  downloadNameFromDisposition('attachment; filename="manual_tagged_corpus.jsonl"'),
+  "manual_tagged_corpus.jsonl");
+check("download name accepts future extensions",
+  downloadNameFromDisposition('attachment; filename="future_export.ndjson"'),
+  "future_export.ndjson");
+check("download name accepts utf-8 encoded filename",
+  downloadNameFromDisposition("attachment; filename*=UTF-8''future%20export.ndjson"),
+  "future export.ndjson");
+check("download name is empty without filename",
+  downloadNameFromDisposition("attachment"), "");
 
 // --- jump-to-page --------------------------------------------------------
 check("jump page converts display page to index", pageFromInput("11", 20), 10);

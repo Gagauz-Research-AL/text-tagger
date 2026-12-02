@@ -501,6 +501,18 @@ function pageFromInput(value, totalPages) {
   return Math.min(page - 1, Math.max(0, totalPages - 1));
 }
 
+function downloadNameFromDisposition(disposition) {
+  if (typeof disposition !== "string") return "";
+  const match = /filename\*?=(?:UTF-8'')?["']?([^"';]+)/i.exec(disposition);
+  if (!match) return "";
+  const value = match[1].trim();
+  try {
+    return decodeURIComponent(value);
+  } catch (error) {
+    return value;
+  }
+}
+
 function mergeWindowJobs(existing, incoming, offset) {
   const carried = [];
   const seen = new Set();
@@ -540,6 +552,7 @@ if (typeof module !== "undefined") {
     makeQueueItem,
     canRejectStatus,
     mergeWindowJobs,
+    downloadNameFromDisposition,
     pageFromInput,
     pendingTagCount,
     actionTagCount,

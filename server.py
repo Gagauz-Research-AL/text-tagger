@@ -4,6 +4,7 @@ import os
 import re
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -161,6 +162,21 @@ def proxy_request(path, method="GET", data=None, timeout=5):
     except Exception as e:
         logger.error(f"Proxy request failed for {url}: {e}")
         return 500, {"error": str(e)}
+
+
+def proxy_raw_request(path, method="GET", data=None, timeout=5):
+    url = f"{RANKER_SERVER_URL}{path}"
+    body = json.dumps(data).encode() if data else None
+    try:
+        req = urllib.request.Request(url, data=body, method=method)
+        req.add_header("Content-Type", "application/json")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.getcode(), resp.read(), resp.headers
+    except urllib.error.HTTPError as error:
+        return error.code, error.read(), error.headers
+    except Exception as e:
+        logger.error(f"Raw proxy request failed for {url}: {e}")
+        return 500, json.dumps({"error": str(e)}).encode(), {}
 
 
 def tags_for_ranker(job, text=None):
@@ -509,39 +525,38 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/export":
-                code, response = proxy_request(
+                code, payload, upstream_headers = proxy_raw_request(
                     f"/{PROJECT_ID}/export", "POST", {}, timeout=10,
                 )
-                entries = response.get("entries") if isinstance(response, dict) else None
-                if 200 <= code < 300 and isinstance(entries, list):
-                    count = response.get("count", len(entries))
-                    filename = response.get(
-                        "filename", "manual_tagged_corpus.json",
+                if 200 <= code < 300:
+                    ctype = upstream_headers.get(
+                        "Content-Type", "application/octet-stream",
                     )
-                    self._send(
-                        200,
-                        json.dumps(entries, ensure_ascii=False),
-                        "application/json; charset=utf-8",
-                        headers={
-                            "Content-Disposition": (
-                                f'attachment; filename="{filename}"'
-                            ),
-                            "X-Export-Count": str(count),
-                        },
-                    )
+                    passthrough = {
+                        name: value
+                        for name, value in upstream_headers.items()
+                        if name.lower() not in {
+                            "content-type", "content-length", "connection",
+                            "keep-alive", "proxy-authenticate",
+                            "proxy-authorization", "te", "trailer",
+                            "transfer-encoding", "upgrade", "server", "date",
+                        }
+                    }
+                    self._send(200, payload, ctype, headers=passthrough)
                 else:
-                    if 200 <= code < 300:
-                        code = 502
-                        response = {
+                    try:
+                        detail = json.loads(payload.decode())
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        detail = {
                             "result": "error",
-                            "message": "ranker export missing entries",
+                            "message": payload.decode(errors="replace"),
                         }
                     self._json(
                         code if code >= 400 else 502,
                         {
                             "status": "error",
                             "ranker_status": code,
-                            "detail": response,
+                            "detail": detail,
                         },
                     )
                 return

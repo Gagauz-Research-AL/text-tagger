@@ -180,7 +180,7 @@ A different Compose project name or working directory also creates a different n
 | `POST` | `/api/reopen` | Return rejected job to `queued` |
 | `POST` | `/api/skip` | Reject or skip a job after the upstream webhook succeeds |
 | `POST` | `/api/next-batch` | Ask upstream for more sentences |
-| `POST` | `/api/export` | Export the upstream manual corpus to JSON |
+| `POST` | `/api/export` | Proxy the upstream manual-corpus export unchanged |
 | `POST` | `/api/token/refresh` | Static token-refresh stub |
 
 `/api/jobs` without parameters returns all jobs for compatibility. Explicit `limit` values are capped at `WINDOW_SIZE`. `limit=0` is the cheap polling mode used by the UI.
@@ -192,7 +192,7 @@ A different Compose project name or working directory also creates a different n
 - Jumping outside the loaded window replaces it. Locally edited, unapproved items are carried forward and pinned first.
 - Reload opens the first pending item.
 - The reload glyph in the backlog header explicitly calls `POST /api/next-batch`, then refreshes the window. It is disabled while a request or window load is in flight, and locally edited items are preserved.
-- The `Export` button calls `/api/export`, downloads `manual_tagged_corpus.json` through the browser, and reports the count from `X-Export-Count` or the upstream failure.
+- The `Export` button calls `/api/export`, which passes the ranker's export body, content type, filename, and count through unchanged. The browser download name comes from the upstream `Content-Disposition` header; text-tagger does not define the export format or name.
 - The UI polls `/api/jobs?limit=0` every five seconds for new batches. When new items or totals arrive, it refreshes the resident window while preserving the active item and any unsaved edits.
 - Selecting an item refreshes its displayed score through `/api/score/<id>`.
 - Selecting text opens the manual tag toolbar. Available types come from `/api/tag-types` (all stored tasks); custom types are available immediately and persist after reload.
@@ -237,7 +237,7 @@ The upstream service is expected to be reachable at `RANKER_SERVER_URL` and expo
 - `POST /predict` for score refresh.
 - `POST /webhook` for approval/rejection updates.
 - `POST /push` for fetching one configured batch of sentences.
-- `POST /1/export` for the project-scoped manual corpus export.
+- `POST /1/export` for the project-scoped manual corpus export; text-tagger forwards the raw response body and headers unchanged for browser download.
 
 At startup, the proxy binds and starts serving before making one `POST /setup`
 call. It does not retry setup or request a separate first batch.
