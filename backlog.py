@@ -2,6 +2,7 @@
 
 import json
 import logging
+import math
 import os
 import threading
 from datetime import datetime, timezone
@@ -84,12 +85,20 @@ def log_review_failure(action, task=None, reason="", job_id=None):
     _log_review("failed", task, action=action, reason=reason)
 
 
+def is_valid_score(score):
+    if isinstance(score, bool):
+        return False
+    if isinstance(score, int):
+        return True
+    return isinstance(score, float) and math.isfinite(score)
+
+
 def task_score(task):
     predictions = task.get("predictions") or []
     if not predictions or not isinstance(predictions[0], dict):
         return None
     score = predictions[0].get("score")
-    if isinstance(score, bool) or not isinstance(score, (int, float)):
+    if not is_valid_score(score):
         return None
     return score
 
@@ -513,6 +522,26 @@ class JsonBacklogRepository:
         if log_label:
             _log_review(log_label, task)
         return True
+
+    def update_score(self, job_id, score):
+        if not is_valid_score(score):
+            return False
+        with self.lock:
+            task = self.data["tasks"].get(str(job_id))
+            if not task:
+                return False
+            predictions = task.get("predictions")
+            if not isinstance(predictions, list) or not predictions:
+                return False
+            prediction = predictions[0]
+            if not isinstance(prediction, dict):
+                return False
+            previous = prediction.get("score")
+            if previous == score and not isinstance(previous, bool):
+                return True
+            prediction["score"] = score
+            self._save_unlocked()
+            return True
 
     def get_known_tag_types(self):
         with self.lock:

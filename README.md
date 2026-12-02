@@ -169,7 +169,7 @@ A different Compose project name or working directory also creates a different n
 | `GET` | `/api/jobs?offset=&limit=` | Window of job summaries |
 | `GET` | `/api/jobs?limit=0` | Metadata only: totals, pending position, latest ID |
 | `GET` | `/api/job/<id>` | Full job text and explicit tags |
-| `GET` | `/api/score/<id>` | Fresh prediction score from upstream |
+| `GET` | `/api/score/<id>` | Fresh prediction score from upstream; persisted when a prediction exists |
 | `GET` | `/api/tag-types` | Unique tag types from all stored tasks |
 | `GET` | `/api/tasks?project=1` | Upstream-compatible task list |
 | `GET` | `/api/users/<id>` | Upstream-compatible user lookup |
@@ -194,7 +194,7 @@ A different Compose project name or working directory also creates a different n
 - The reload glyph in the backlog header explicitly calls `POST /api/next-batch`, then refreshes the window. It is disabled while a request or window load is in flight, and locally edited items are preserved.
 - The `Export` button calls `/api/export`, which passes the ranker's export body, content type, filename, and count through unchanged. The browser download name comes from the upstream `Content-Disposition` header; text-tagger does not define the export format or name.
 - The UI polls `/api/jobs?limit=0` every five seconds for new batches. When new items or totals arrive, it refreshes the resident window while preserving the active item and any unsaved edits.
-- Selecting an item refreshes its displayed score through `/api/score/<id>`.
+- Selecting an item refreshes its displayed score through `/api/score/<id>`. The refreshed score replaces `predictions[0].score` in the local backlog, so it survives reloads; tasks without a prediction keep only the in-memory display value.
 - Selecting text opens the manual tag toolbar. Available types come from `/api/tag-types` (all stored tasks); custom types are available immediately and persist after reload.
 - Clicking a tag pre-fills “Retype or split” with that tag's current text and moves focus to the input. Identical spans resolve through `tag_color_config.json` priority; internal caret changes and clearing the selection only clear the box, so operator input is replaced only by an explicit tag click.
 - The Segment panel lists every tag on the selected exact span as a label, ordered by `tag_color_config.json` priority. Each label dot uses that tag's configured color; the first label is the same tag used for the word background.

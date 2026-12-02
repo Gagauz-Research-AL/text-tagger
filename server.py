@@ -10,7 +10,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from backlog import JsonBacklogRepository, log_review_failure, tags_action_count, task_tags, task_text, utc_now
+from backlog import JsonBacklogRepository, is_valid_score, log_review_failure, tags_action_count, task_tags, task_text, utc_now
 
 # Configure Logging
 logging.basicConfig(
@@ -402,10 +402,11 @@ class Handler(BaseHTTPRequestHandler):
 
             results = predict_data.get("results")
             score = results[0].get("score") if isinstance(results, list) and results else None
-            if isinstance(score, bool) or not isinstance(score, (int, float)):
+            if not is_valid_score(score):
                 self._json(502, {"error": "ranker returned no score"})
                 return
 
+            repo.update_score(job_data["id"], score)
             self._json(200, {"id": job_data["id"], "score": score})
         elif path.startswith("/api/job/"):
             job_id = path.split("/")[-1]

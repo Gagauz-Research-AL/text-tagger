@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from backlog import (
     JsonBacklogRepository,
@@ -514,6 +515,62 @@ class BacklogRepositoryTest(unittest.TestCase):
             [(0, 5, "a"), (0, 5, "b"), (3, 8, "c")],
         )
         self.assertEqual(task_tag_count(self.repo.get_job(1)), 3)
+
+    def test_update_score_persists_first_prediction_without_review_metadata(self):
+        self.repo.add_tasks([make_task()])
+        before = self.repo.get_job(1)
+
+        self.assertTrue(self.repo.update_score(1, 0.91))
+
+        stored = self.repo.get_job(1)
+        prediction = stored["predictions"][0]
+        self.assertEqual(prediction["score"], 0.91)
+        self.assertEqual(prediction["result"], before["predictions"][0]["result"])
+        self.assertEqual(
+            prediction["model_version"],
+            before["predictions"][0]["model_version"],
+        )
+        self.assertEqual(stored["version"], before["version"])
+        self.assertEqual(stored["updated_at"], before["updated_at"])
+
+        reloaded = JsonBacklogRepository(self.path)
+        self.assertEqual(reloaded.get_job(1)["predictions"][0]["score"], 0.91)
+
+    def test_update_score_ignores_missing_or_malformed_predictions(self):
+        missing = make_task(sentence_index=1)
+        missing.pop("predictions")
+        empty = make_task(sentence_index=2)
+        empty["predictions"] = []
+        malformed = make_task(sentence_index=3)
+        malformed["predictions"] = ["not a prediction"]
+        self.repo.add_tasks([missing, empty, malformed])
+
+        for job_id in (1, 2, 3):
+            self.assertFalse(self.repo.update_score(job_id, 0.91))
+
+        self.assertEqual(self.repo.get_job(1)["predictions"], [])
+        self.assertEqual(self.repo.get_job(2)["predictions"], [])
+        self.assertEqual(self.repo.get_job(3)["predictions"], ["not a prediction"])
+
+    def test_update_score_saves_only_when_score_changes(self):
+        self.repo.add_tasks([make_task()])
+
+        with patch.object(
+            self.repo, "_save_unlocked", wraps=self.repo._save_unlocked,
+        ) as save:
+            self.assertTrue(self.repo.update_score(1, 0.25))
+            save.assert_not_called()
+
+            self.assertTrue(self.repo.update_score(1, 0.91))
+            save.assert_called_once_with()
+
+    def test_update_score_rejects_invalid_and_non_finite_scores(self):
+        self.repo.add_tasks([make_task()])
+
+        for score in (None, True, "0.91", float("nan"), float("inf")):
+            self.assertFalse(self.repo.update_score(1, score))
+
+        self.assertEqual(self.repo.get_job(1)["predictions"][0]["score"], 0.25)
 
     def test_tags_are_not_inferred_from_prediction_score(self):
         task = make_task()

@@ -464,9 +464,52 @@ class ServerEndpointsTest(unittest.TestCase):
         status, _ = self.request("GET", "/api/score/999")
         self.assertEqual(status, 404)
 
+        self.assertEqual(
+            server.repo.get_job(1)["predictions"][0]["score"],
+            0.91,
+        )
+
         with patch.object(server, "proxy_request", return_value=(502, {"error": "down"})):
             status, _ = self.request("GET", "/api/score/1")
         self.assertEqual(status, 502)
+        self.assertEqual(
+            server.repo.get_job(1)["predictions"][0]["score"],
+            0.91,
+        )
+
+        for invalid_score in ("0.91", float("nan"), float("inf")):
+            with patch.object(
+                server,
+                "proxy_request",
+                return_value=(200, {"results": [{"score": invalid_score}]}),
+            ):
+                status, _ = self.request("GET", "/api/score/1")
+            self.assertEqual(status, 502)
+            self.assertEqual(
+                server.repo.get_job(1)["predictions"][0]["score"],
+                0.91,
+            )
+
+    def test_score_endpoint_persists_refreshed_score_without_review_metadata(self):
+        self.request("POST", "/api/projects/1/import", [make_task(text="Original text")])
+        before = server.repo.get_job(1)
+
+        with patch.object(
+            server,
+            "proxy_request",
+            return_value=(200, {"results": [{"score": 0.91}]}),
+        ):
+            status, body = self.request("GET", "/api/score/1")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"id": 1, "score": 0.91})
+        stored = server.repo.get_job(1)
+        self.assertEqual(stored["predictions"][0]["score"], 0.91)
+        self.assertEqual(stored["version"], before["version"])
+        self.assertEqual(stored["updated_at"], before["updated_at"])
+
+        reloaded = JsonBacklogRepository(self.path)
+        self.assertEqual(reloaded.get_job(1)["predictions"][0]["score"], 0.91)
 
     def test_import_is_idempotent_and_supports_task_ids(self):
         status, body = self.request("POST", "/api/projects/1/import", [make_task()])
