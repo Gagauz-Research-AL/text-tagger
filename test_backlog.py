@@ -309,6 +309,60 @@ class BacklogRepositoryTest(unittest.TestCase):
             0,
         )
 
+    def test_action_tag_count_ignores_tags_covered_by_auto_ranker(self):
+        task = make_task(text="premyerministrux", tags=[
+            {
+                "left_pos": 0,
+                "right_pos": 15,
+                "type": "hyphenised",
+            },
+            {
+                "left_pos": 0,
+                "right_pos": 15,
+                "type": "dehyphenised-auto-ranker",
+            },
+            {
+                "left_pos": 0,
+                "right_pos": 15,
+                "type": "unequal",
+            },
+            {
+                "left_pos": 15,
+                "right_pos": 16,
+                "type": "hyphenised",
+            },
+        ])
+        self.repo.add_tasks([task])
+        stored = self.repo.get_job(1)
+
+        self.assertEqual(
+            task_action_tag_count(
+                stored, {"hyphenised", "unequal"},
+            ),
+            1,
+        )
+
+    def test_action_tag_count_ignores_tags_covered_by_hyphenised_auto_ranker(self):
+        task = make_task(text="Gagauz-Eli", tags=[
+            {
+                "left_pos": 0,
+                "right_pos": 10,
+                "type": "hyphenised",
+            },
+            {
+                "left_pos": 0,
+                "right_pos": 10,
+                "type": "hyphenised-auto-ranker",
+            },
+        ])
+        self.repo.add_tasks([task])
+        stored = self.repo.get_job(1)
+
+        self.assertEqual(
+            task_action_tag_count(stored, {"hyphenised"}),
+            0,
+        )
+
     def test_job_summary_includes_total_and_action_tag_counts(self):
         task = make_task(text="Hello world today", tags=[
             {"left_pos": 0, "right_pos": 5, "type": "hyphenised"},
@@ -340,6 +394,25 @@ class BacklogRepositoryTest(unittest.TestCase):
             "source_word": "wor-ld",
         }], text="Hello there")
         self.assertEqual(stored[0]["source_word"], "wor-ld")
+
+    def test_task_tags_and_updates_preserve_original_span(self):
+        task = make_task(text="foo-baz", tags=[{
+            "left_pos": 0,
+            "right_pos": 7,
+            "type": "hyphenised-auto-ranker",
+            "source_word": "foo-bar",
+            "original": "foo-bar",
+        }])
+        self.repo.add_tasks([task])
+
+        tags = task_tags(self.repo.get_job(1))
+        self.assertEqual(tags[0]["original"], "foo-bar")
+
+        stored = self.repo.update_tags(1, tags, text="foo-baz")
+        self.assertEqual(stored[0]["original"], "foo-bar")
+
+        reviewed = self.repo.update_review(1, stored, "foo-baz")
+        self.assertEqual(reviewed[0]["original"], "foo-bar")
 
     def test_update_review_persists_corrected_text_and_tags(self):
         raw_text = "premyer-ministru"

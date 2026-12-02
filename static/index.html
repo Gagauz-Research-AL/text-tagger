@@ -905,6 +905,7 @@
     font-variant-numeric: tabular-nums;
   }
   .segment-hero { display: grid; gap: 11px; }
+  .tag-badges { display: flex; flex-wrap: wrap; gap: 6px; }
   .type-badge {
     display: inline-flex;
     align-items: center;
@@ -1464,7 +1465,11 @@
 
               <template v-if="sel !== null && current">
                 <div class="segment-hero">
-                  <span class="type-badge" :class="'kind-' + kindOf(current.type)"><i></i>{{ current.type }}</span>
+                  <div class="tag-badges" v-if="currentTags.length">
+                    <span v-for="t in currentTags" :key="t.index" class="type-badge" :class="'kind-' + kindOf(t.type)">
+                      <i :style="'background:' + colorOf(t.type)"></i>{{ t.type }}
+                    </span>
+                  </div>
                   <p class="segment-word">{{ current.text }}</p>
                   <p class="segment-original" v-if="current.original !== current.text">was <span>{{ current.original }}</span></p>
                   <p class="segment-original">{{ current.candidates.length ? current.candidates.length + " suggested replacements" : "No suggested replacements" }}</p>
@@ -1640,6 +1645,9 @@ createApp({
         type: u.type,
         original: u.original
       };
+    },
+    currentTags() {
+      return spanTags(this.job, this.sel, this.tagColors);
     },
     tagsLeft() {
       return pendingActionTagCount(this.queue);
@@ -2040,13 +2048,7 @@ createApp({
     async persistTags() {
       const item = this.activeItem;
       if (!item || !this.job) return;
-      const tags = this.job.underlines.map((u) => ({
-        left_pos: u.left_pos,
-        right_pos: u.right_pos,
-        type: u.type,
-        candidates: u.candidates.slice(),
-        source_word: u.source_word,
-      }));
+      const tags = tagsForTransport(this.job);
       try {
         const res = await fetch("/api/job/" + encodeURIComponent(item.id) + "/tags", {
           method: "POST",
@@ -2603,13 +2605,7 @@ createApp({
       if (!this.canApprove) return;
       const item = this.activeItem;
       const finalText = approve(this.job);
-      const tags = this.job.underlines.map((u) => ({
-        left_pos: u.left_pos,
-        right_pos: u.right_pos,
-        type: u.type,
-        candidates: u.candidates.slice(),
-        source_word: u.source_word,
-      }));
+      const tags = tagsForTransport(this.job);
       item.tag_count = tags.length;
       item.action_tag_count = actionTagCount(tags, this.actionRequiredTags);
       item.submitting = true;

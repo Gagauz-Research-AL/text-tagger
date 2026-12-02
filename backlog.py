@@ -11,6 +11,11 @@ logger = logging.getLogger("backlog")
 
 SOURCE_FIELDS = ("file_name", "page_nr", "sentence_index")
 VALID_STATUSES = {"queued", "approved", "skipped"}
+AUTO_RANKER_TAG_TYPES = frozenset({
+    "deromanised-auto-ranker",
+    "dehyphenised-auto-ranker",
+    "hyphenised-auto-ranker",
+})
 
 
 def utc_now():
@@ -123,12 +128,15 @@ def task_tags(task, text=None):
         source_word = raw.get("source_word")
         if not isinstance(source_word, str) or not source_word:
             source_word = text[left:right]
+        original = raw.get("original")
+        if not isinstance(original, str):
+            original = text[left:right]
         tags.append({
             "left_pos": left,
             "right_pos": right,
             "type": raw.get("type") if isinstance(raw.get("type"), str) else "",
             "candidates": [c for c in candidates if isinstance(c, str)] if isinstance(candidates, list) else [],
-            "original": text[left:right],
+            "original": original,
             "source_word": source_word,
         })
 
@@ -140,6 +148,31 @@ def task_tag_count(task):
     return len(task_tags(task))
 
 
+def _tag_bounds(tag):
+    if not isinstance(tag, dict):
+        return None
+    left = tag.get("left_pos")
+    right = tag.get("right_pos")
+    if isinstance(left, bool) or not isinstance(left, int):
+        return None
+    if isinstance(right, bool) or not isinstance(right, int):
+        return None
+    if left < 0 or right <= left:
+        return None
+    return left, right
+
+
+def _covered_by_auto_ranker(tag, auto_spans):
+    bounds = _tag_bounds(tag)
+    if bounds is None:
+        return False
+    left, right = bounds
+    return any(
+        auto_left <= left and auto_right >= right
+        for auto_left, auto_right in auto_spans
+    )
+
+
 def tags_action_count(tags, action_tags):
     wanted = {
         str(value).strip().lower()
@@ -148,9 +181,19 @@ def tags_action_count(tags, action_tags):
     }
     if not wanted:
         return 0
+    tags = list(tags or [])
+    auto_spans = []
+    for tag in tags:
+        tag_type = str(tag.get("type", "")).strip().lower()
+        if tag_type not in AUTO_RANKER_TAG_TYPES:
+            continue
+        bounds = _tag_bounds(tag)
+        if bounds is not None:
+            auto_spans.append(bounds)
     return sum(
-        1 for tag in (tags or [])
+        1 for tag in tags
         if str(tag.get("type", "")).strip().lower() in wanted
+        and not _covered_by_auto_ranker(tag, auto_spans)
     )
 
 

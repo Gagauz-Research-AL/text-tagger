@@ -93,21 +93,27 @@ class ServerEndpointsTest(unittest.TestCase):
         self.assertEqual(
             [entry["tag"] for entry in body["tag_colors"]],
             [
+                "deromanised-auto-ranker",
+                "dehyphenised-auto-ranker",
+                "hyphenised-auto-ranker",
                 "romanism",
                 "hyphenised",
                 "hyphenated-multi-variant",
                 "hyphenised-reduplication",
                 "proper-name",
+                "proper-name-validated",
                 "proper-term",
+                "proper-term-validated",
                 "url",
                 "email",
                 "phone",
                 "dehyphenised-auto",
-                "deromanised-auto-ranker",
-                "dehyphenised-auto-ranker",
             ],
         )
-        self.assertEqual(body["tag_colors"][0], {"tag": "romanism", "color": "#dc3545"})
+        self.assertEqual(
+            body["tag_colors"][0],
+            {"tag": "deromanised-auto-ranker", "color": "#e83e8c"},
+        )
 
     def test_ui_config_endpoint_exposes_action_required_tags(self):
         status, body = self.request("GET", "/api/ui-config")

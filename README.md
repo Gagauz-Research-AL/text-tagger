@@ -98,7 +98,7 @@ Rules and invariants:
 - The UI label “Rejected” maps to stored status `skipped`.
 - Tags are explicit metadata in `data.tags`; they are never inferred from prediction score.
 - Tag offsets use `left_pos` inclusive and `right_pos` exclusive character offsets.
-- Tags preserve `source_word`, the original pre-correction span, when applying candidates or editing text.
+- Tags preserve `source_word`, the original pre-correction span, and `original`, the displayed span at review load, when applying candidates or editing text. `original` lets ranker-server detect operator edits; text-tagger does not interpret it as a tag-type conversion.
 - Approval persists `corrected_text` locally; `raw_text` remains the original source. The UI and tag normalization prefer `corrected_text`, so reopened approved jobs keep corrected offsets aligned with the corrected text.
 - Invalid and out-of-range tags are ignored during normalization; overlapping tags are preserved.
 - New batches are appended in arrival order. Prediction score is displayed but does not reorder the backlog.
@@ -117,11 +117,11 @@ Rules and invariants:
 
 `WINDOW_SIZE = PAGE_SIZE * PRELOAD_PAGES`.
 
-`tag_rules.json` contains `action_required`, a list of case-insensitive tag types counted by “Tags left”. Only configured types count; all other tags, including future manually added types, are optional. The server exposes the list as `action_required_tags` from `/api/ui-config`; missing or invalid config falls back to `hyphenised`, `romanism`, and `hyphenated-multi-variant`.
+`tag_rules.json` contains `action_required`, a list of case-insensitive tag types counted by “Tags left”. Only configured types count; all other tags, including future manually added types, are optional. An action tag fully covered by an auto-ranker tag is retained for legacy display but does not count as pending; newly dispatched ranker resolutions replace the source action group. The server exposes the list as `action_required_tags` from `/api/ui-config`; missing or invalid config falls back to `hyphenised`, `romanism`, and `hyphenated-multi-variant`.
 
-All stored tags are sent to the ranker on approval; there is no outbound drop list. Auto-ranker tags (`deromanised-auto-ranker`, `dehyphenised-auto-ranker`) are informational and are not action-required.
+All stored tags are sent to the ranker on approval; there is no outbound drop list. Auto-ranker tags (`deromanised-auto-ranker`, `dehyphenised-auto-ranker`, `hyphenised-auto-ranker`), `proper-name-validated`, and `proper-term-validated` are informational and are not action-required. Text-tagger does not convert tag types. It forwards each tag's current span plus its `original` displayed span, and ranker-server performs any edited-auto normalization before storing the manual corpus. Text-tagger's own backlog may still show the auto tag after approval.
 
-`tag_color_config.json` is an ordered list of `{"tag": "...", "color": "#rrggbb"}` entries. Order is display priority: the first matching tag on a word supplies the translucent background, and the rest stack as 1px underlines in that order. The server exposes the list as `tag_colors` from `/api/ui-config` and falls back to the built-in v2 palette when the file is missing or invalid.
+`tag_color_config.json` is an ordered list of `{"tag": "...", "color": "#rrggbb"}` entries. Order is display priority: the first matching tag on a word supplies the translucent background, and the rest stack as 1px underlines in that order. Auto-ranker tags are first so a ranker correction owns the background; legacy retained source tags remain visible as underlines. `hyphenised-auto-ranker` uses `#0d9488`. `proper-name-validated` and `proper-term-validated` use softer informational colors than their source tags. The server exposes the list as `tag_colors` from `/api/ui-config` and falls back to the built-in v2 palette when the file is missing or invalid.
 
 The server binds to `127.0.0.1:8080` by default when run directly. The Docker image binds to `0.0.0.0:8080`.
 
@@ -197,6 +197,7 @@ A different Compose project name or working directory also creates a different n
 - Selecting an item refreshes its displayed score through `/api/score/<id>`.
 - Selecting text opens the manual tag toolbar. Available types come from `/api/tag-types` (all stored tasks); custom types are available immediately and persist after reload.
 - Clicking a tag pre-fills “Retype or split” with that tag's current text and moves focus to the input. Identical spans resolve through `tag_color_config.json` priority; internal caret changes and clearing the selection only clear the box, so operator input is replaced only by an explicit tag click.
+- The Segment panel lists every tag on the selected exact span as a label, ordered by `tag_color_config.json` priority. Each label dot uses that tag's configured color; the first label is the same tag used for the word background.
 - `tags left` is the sum of `action_tag_count` values for resident pending jobs; per-item and document tag totals remain unchanged.
 - Approve, Reject, and Skip are disabled while their request is in flight. Reject is available for queued, reviewing, and approved items; skipped items must be reopened first.
 - A failed upstream webhook leaves the local status and edits unchanged. The existing toast reports the HTTP status and upstream detail so the action can be retried.

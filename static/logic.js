@@ -11,7 +11,9 @@ function makeJob(raw) {
       right_pos: right,
       type: u.type || "",
       candidates: u.candidates ? u.candidates.slice() : [],
-      original: text.slice(left, right),
+      original: typeof u.original === "string"
+        ? u.original
+        : text.slice(left, right),
       source_word: typeof u.source_word === "string" && u.source_word
         ? u.source_word
         : text.slice(left, right),
@@ -20,6 +22,12 @@ function makeJob(raw) {
   underlines.sort((a, b) => a.left_pos - b.left_pos);
   return { text, underlines };
 }
+
+const AUTO_RANKER_TAG_TYPES = new Set([
+  "deromanised-auto-ranker",
+  "dehyphenised-auto-ranker",
+  "hyphenised-auto-ranker",
+]);
 
 function tagColorFor(type, tagColors) {
   const list = Array.isArray(tagColors) ? tagColors : [];
@@ -292,6 +300,45 @@ function primaryTagIndex(jobOrUnderlines, index, tagColors) {
   return best ? best.index : null;
 }
 
+function spanTags(jobOrUnderlines, index, tagColors) {
+  const underlines = Array.isArray(jobOrUnderlines)
+    ? jobOrUnderlines
+    : (jobOrUnderlines && jobOrUnderlines.underlines) || [];
+  if (
+    typeof index !== "number" ||
+    !Number.isInteger(index) ||
+    index < 0 ||
+    index >= underlines.length
+  ) {
+    return [];
+  }
+  const target = underlines[index];
+  if (
+    !target ||
+    !Number.isFinite(target.left_pos) ||
+    !Number.isFinite(target.right_pos) ||
+    target.left_pos < 0 ||
+    target.right_pos <= target.left_pos
+  ) {
+    return [];
+  }
+  const tags = [];
+  underlines.forEach((tag, tagIndex) => {
+    if (
+      !tag ||
+      !Number.isFinite(tag.left_pos) ||
+      !Number.isFinite(tag.right_pos) ||
+      tag.left_pos !== target.left_pos ||
+      tag.right_pos !== target.right_pos
+    ) {
+      return;
+    }
+    tags.push(tagPriorityInfo(tag, tagIndex, tagColors));
+  });
+  tags.sort(compareTagPriority);
+  return tags;
+}
+
 function tagPrefill(job, index, tagColors) {
   if (!job || typeof job.text !== "string" || !Array.isArray(job.underlines)) return null;
   const idx = primaryTagIndex(job.underlines, index, tagColors);
@@ -333,6 +380,24 @@ function approve(job) {
   return job.text;
 }
 
+function tagsForTransport(job) {
+  const text = job && typeof job.text === "string" ? job.text : "";
+  return (job && Array.isArray(job.underlines) ? job.underlines : []).map((tag) => {
+    const left = tag.left_pos;
+    const right = tag.right_pos;
+    return {
+      left_pos: left,
+      right_pos: right,
+      type: String(tag.type || ""),
+      candidates: Array.isArray(tag.candidates) ? tag.candidates.slice() : [],
+      source_word: tag.source_word,
+      original: typeof tag.original === "string"
+        ? tag.original
+        : text.slice(left, right),
+    };
+  });
+}
+
 function makeQueueItem(raw, ordinal) {
   return {
     id: raw.id,
@@ -372,6 +437,23 @@ function pendingTagCount(items) {
   }, 0);
 }
 
+function tagBounds(tag) {
+  if (!tag) return null;
+  const left = tag.left_pos;
+  const right = tag.right_pos;
+  if (!Number.isFinite(left) || !Number.isFinite(right)) return null;
+  if (left < 0 || right <= left) return null;
+  return [left, right];
+}
+
+function coveredByAutoRanker(tag, autoSpans) {
+  const bounds = tagBounds(tag);
+  if (!bounds) return false;
+  const [left, right] = bounds;
+  return autoSpans.some(([autoLeft, autoRight]) =>
+    autoLeft <= left && autoRight >= right);
+}
+
 function actionTagCount(underlines, actionTags) {
   const wanted = new Set(
     (actionTags || [])
@@ -379,9 +461,18 @@ function actionTagCount(underlines, actionTags) {
       .filter(Boolean)
   );
   if (!wanted.size) return 0;
-  return (underlines || []).reduce((sum, underline) => {
+  const tags = underlines || [];
+  const autoSpans = [];
+  tags.forEach((tag) => {
+    const type = String(tag && tag.type || "").trim().toLowerCase();
+    if (!AUTO_RANKER_TAG_TYPES.has(type)) return;
+    const bounds = tagBounds(tag);
+    if (bounds) autoSpans.push(bounds);
+  });
+  return tags.reduce((sum, underline) => {
     const type = String(underline && underline.type || "").trim().toLowerCase();
-    return sum + (wanted.has(type) ? 1 : 0);
+    if (!wanted.has(type)) return sum;
+    return sum + (coveredByAutoRanker(underline, autoSpans) ? 0 : 1);
   }, 0);
 }
 
@@ -439,8 +530,10 @@ if (typeof module !== "undefined") {
     replaceSegment,
     drop,
     approve,
+    tagsForTransport,
     applyDiffToUnderlines,
     spanAtCaret,
+    spanTags,
     tagPrefill,
     normalizeSelectionRange,
     addTagType,

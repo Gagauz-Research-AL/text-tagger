@@ -9,8 +9,10 @@ const {
   replaceSegment,
   drop,
   approve,
+  tagsForTransport,
   applyDiffToUnderlines,
   spanAtCaret,
+  spanTags,
   tagPrefill,
   normalizeSelectionRange,
   addTagType,
@@ -162,6 +164,36 @@ check("projection uses configured colors",
 check("projection keeps full underline list", overlapJob.underlines.length, 3);
 check("piecesOf remains overlap-safe", piecesOf(overlapJob).map((p) => p.text).join(""), overlapJob.text);
 check("piecesOf selects a covering span", piecesOf(overlapJob)[0].span, 0);
+
+const rankerPriorityConfig = [
+  { tag: "deromanised-auto-ranker", color: "#e83e8c" },
+  { tag: "romanism", color: "#dc3545" },
+  { tag: "hyphenised", color: "#f0ad4e" },
+];
+const rankerJob = makeJob({
+  text: "Ședința",
+  underlines: [
+    { left_pos: 0, right_pos: 7, type: "romanism" },
+    { left_pos: 0, right_pos: 7, type: "deromanised-auto-ranker" },
+    { left_pos: 0, right_pos: 7, type: "hyphenised" },
+  ],
+});
+const rankerProjection = displayProjection(rankerJob, rankerPriorityConfig);
+check("ranker auto tag owns the background",
+  rankerProjection[0].background.type, "deromanised-auto-ranker");
+check("source tags remain as ordered underlines",
+  rankerProjection[0].underlines.map((u) => u.type), ["romanism", "hyphenised"]);
+check("spanTags returns all same-span tags in priority order",
+  spanTags(rankerJob, 0, rankerPriorityConfig).map((t) => t.type),
+  ["deromanised-auto-ranker", "romanism", "hyphenised"]);
+check("spanTags ignores different spans",
+  spanTags(makeJob({
+    text: "one two",
+    underlines: [
+      { left_pos: 0, right_pos: 3, type: "a" },
+      { left_pos: 4, right_pos: 7, type: "b" },
+    ],
+  }), 0, []).map((t) => t.type), ["a"]);
 
 const partialOverlap = makeJob({
   text: "abcdef",
@@ -392,6 +424,78 @@ check("action tag count filters configured types", actionTagCount(
 check("action tag count handles no configured types", actionTagCount(
   actionUnderlines, []
 ), 0);
+check("action tag count ignores tags covered by auto ranker", actionTagCount([
+  { left_pos: 0, right_pos: 15, type: "hyphenised" },
+  { left_pos: 0, right_pos: 15, type: "dehyphenised-auto-ranker" },
+  { left_pos: 0, right_pos: 15, type: "romanism" },
+  { left_pos: 16, right_pos: 20, type: "romanism" },
+], ["hyphenised", "romanism"]), 1);
+
+check("action tag count ignores tags covered by hyphenised auto ranker", actionTagCount([
+  { left_pos: 0, right_pos: 10, type: "hyphenised" },
+  { left_pos: 0, right_pos: 10, type: "hyphenised-auto-ranker" },
+], ["hyphenised"]), 0);
+
+// --- transport preserves tag types and original spans --------------------
+function autoJob(text, type, sourceWord) {
+  return makeJob({
+    text,
+    underlines: [{
+      left_pos: 0,
+      right_pos: text.length,
+      type,
+      candidates: ["suggested"],
+      source_word: sourceWord,
+    }],
+  });
+}
+
+let autoEdit = autoJob("foo-bar", "hyphenised-auto-ranker", "foo-bar");
+replaceSegment(autoEdit, 0, "foo-baz");
+check("edited auto tag stays auto in transport", tagsForTransport(autoEdit), [{
+  left_pos: 0,
+  right_pos: 7,
+  type: "hyphenised-auto-ranker",
+  candidates: ["suggested"],
+  source_word: "foo-bar",
+  original: "foo-bar",
+}]);
+
+const reloadedAuto = makeJob({
+  text: "foo-baz",
+  underlines: [{
+    left_pos: 0,
+    right_pos: 7,
+    type: "hyphenised-auto-ranker",
+    candidates: ["suggested"],
+    source_word: "foo-bar",
+    original: "foo-bar",
+  }],
+});
+check("makeJob preserves transported original span", reloadedAuto.underlines[0].original, "foo-bar");
+
+const uneditedAuto = autoJob("foo-bar", "hyphenised-auto-ranker", "foo-bar");
+check("unedited auto tag stays auto in transport",
+  tagsForTransport(uneditedAuto).map((tag) => tag.type),
+  ["hyphenised-auto-ranker"]);
+
+const combinedAuto = makeJob({
+  text: "Şedin-ţa",
+  underlines: [
+    {
+      left_pos: 0, right_pos: 8, type: "deromanised-auto-ranker",
+      candidates: [], source_word: "Ședin-ța",
+    },
+    {
+      left_pos: 0, right_pos: 8, type: "dehyphenised-auto-ranker",
+      candidates: [], source_word: "Ședin-ța",
+    },
+  ],
+});
+replaceSegment(combinedAuto, 0, "Sedinta");
+check("combined auto tag types are transported unchanged",
+  tagsForTransport(combinedAuto).map((tag) => tag.type),
+  ["deromanised-auto-ranker", "dehyphenised-auto-ranker"]);
 
 const actionItems = [
   { status: "queued", tag_count: 4, action_tag_count: 2 },

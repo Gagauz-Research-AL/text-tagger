@@ -46,12 +46,17 @@ DEFAULT_ACTION_REQUIRED_TAGS = {
 }
 
 DEFAULT_TAG_COLORS = [
+    {"tag": "deromanised-auto-ranker", "color": "#e83e8c"},
+    {"tag": "dehyphenised-auto-ranker", "color": "#20c997"},
+    {"tag": "hyphenised-auto-ranker", "color": "#0d9488"},
     {"tag": "romanism", "color": "#dc3545"},
     {"tag": "hyphenised", "color": "#f0ad4e"},
     {"tag": "hyphenated-multi-variant", "color": "#6f42c1"},
     {"tag": "hyphenised-reduplication", "color": "#20c997"},
     {"tag": "proper-name", "color": "#28a745"},
+    {"tag": "proper-name-validated", "color": "#8fbf9f"},
     {"tag": "proper-term", "color": "#007bff"},
+    {"tag": "proper-term-validated", "color": "#7fb1e3"},
     {"tag": "url", "color": "#fd7e14"},
     {"tag": "email", "color": "#e83e8c"},
     {"tag": "phone", "color": "#6610f2"},
