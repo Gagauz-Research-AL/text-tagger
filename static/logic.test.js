@@ -247,6 +247,10 @@ check("legend entries append custom known tags with fallback color",
   tagLegendEntries([{ tag: "high", color: "#111111" }], ["High", "", "custom", "custom"]),
   [{ tag: "high", color: "#111111" }, { tag: "custom", color: null }]);
 check("legend entries handle empty inputs", tagLegendEntries(null, null), []);
+const actualTagColors = require("../tag_color_config.json");
+check("legend includes configured new-word last",
+  tagLegendEntries(actualTagColors, []).slice(-1),
+  [{ tag: "new-word", color: "#8c7a5b" }]);
 
 // --- identical-span edits ------------------------------------------------
 const identicalJob = makeJob({

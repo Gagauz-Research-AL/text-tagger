@@ -114,6 +114,7 @@ class ServerEndpointsTest(unittest.TestCase):
                 "email",
                 "phone",
                 "dehyphenised-auto",
+                "new-word",
             ],
         )
         self.assertEqual(
@@ -643,32 +644,63 @@ class ServerEndpointsTest(unittest.TestCase):
         status, _ = self.request("GET", "/api/users/2/")
         self.assertEqual(status, 404)
 
-    def test_load_action_required_tags_reads_config_and_lowercases(self):
+    def test_load_tag_rules_reads_both_lists_and_lowercases(self):
         path = Path(self.tmp.name) / "tag_rules.json"
         path.write_text(json.dumps({
-            "action_required": ["Hyphenised", "romanism", ""],
+            "action_required": ["Hyphenised", "romanism"],
+            "drop_on_send": ["New-Word", "custom-drop"],
         }), encoding="utf-8")
 
         self.assertEqual(
-            server.load_action_required_tags(path),
-            {"hyphenised", "romanism"},
+            server.load_tag_rules(path),
+            (
+                {"hyphenised", "romanism"},
+                {"new-word", "custom-drop"},
+            ),
         )
 
-    def test_load_action_required_tags_falls_back_on_missing_or_invalid_file(self):
-        missing = Path(self.tmp.name) / "missing.json"
-        with self.assertLogs("proxy", level="WARNING"):
-            self.assertEqual(
-                server.load_action_required_tags(missing),
-                server.DEFAULT_ACTION_REQUIRED_TAGS,
-            )
+    def test_load_tag_rules_accepts_empty_lists(self):
+        path = Path(self.tmp.name) / "tag_rules.json"
+        path.write_text(json.dumps({
+            "action_required": [],
+            "drop_on_send": [],
+        }), encoding="utf-8")
 
-        invalid = Path(self.tmp.name) / "invalid.json"
-        invalid.write_text(json.dumps({"action_required": "hyphenised"}), encoding="utf-8")
-        with self.assertLogs("proxy", level="WARNING"):
-            self.assertEqual(
-                server.load_action_required_tags(invalid),
-                server.DEFAULT_ACTION_REQUIRED_TAGS,
-            )
+        self.assertEqual(server.load_tag_rules(path), (set(), set()))
+
+    def test_load_tag_rules_fails_fast_on_missing_or_invalid_config(self):
+        missing = Path(self.tmp.name) / "missing.json"
+        with self.assertRaises(RuntimeError):
+            server.load_tag_rules(missing)
+
+        cases = (
+            ("invalid-json", "{", ValueError),
+            ("non-object", json.dumps([]), ValueError),
+            ("missing-action", json.dumps({"drop_on_send": []}), ValueError),
+            ("missing-drop", json.dumps({"action_required": []}), ValueError),
+            ("action-not-list", json.dumps({
+                "action_required": "hyphenised",
+                "drop_on_send": [],
+            }), ValueError),
+            ("drop-not-list", json.dumps({
+                "action_required": [],
+                "drop_on_send": "new-word",
+            }), ValueError),
+            ("action-non-string", json.dumps({
+                "action_required": [1],
+                "drop_on_send": [],
+            }), ValueError),
+            ("drop-empty-string", json.dumps({
+                "action_required": [],
+                "drop_on_send": [""],
+            }), ValueError),
+        )
+        for name, payload, error in cases:
+            with self.subTest(name=name):
+                path = Path(self.tmp.name) / f"{name}.json"
+                path.write_text(payload, encoding="utf-8")
+                with self.assertRaises(error):
+                    server.load_tag_rules(path)
 
     def test_tag_types_endpoint_includes_pending_and_approved_types(self):
         tagged = make_task(text="Hello world", sentence_index=1)
@@ -790,6 +822,61 @@ class ServerEndpointsTest(unittest.TestCase):
         status, jobs = self.request("GET", "/api/jobs?offset=0&limit=1")
         self.assertEqual(status, 200)
         self.assertEqual(jobs["jobs"][0]["tag_count"], 1)
+
+    def test_new_word_is_displayed_and_not_action_required(self):
+        task = make_task(text="Hello world", sentence_index=1)
+        task["data"]["tags"] = [
+            {"left_pos": 0, "right_pos": 5, "type": "new-word"},
+            {"left_pos": 6, "right_pos": 11, "type": "hyphenised"},
+        ]
+        self.request("POST", "/api/projects/1/import", [task])
+
+        status, job = self.request("GET", "/api/job/1")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            [tag["type"] for tag in job["underlines"]],
+            ["new-word", "hyphenised"],
+        )
+
+        status, jobs_body = self.request("GET", "/api/jobs")
+        self.assertEqual(status, 200)
+        self.assertEqual(jobs_body["jobs"][0]["tag_count"], 2)
+        self.assertEqual(
+            jobs_body["jobs"][0]["tag_types"],
+            ["hyphenised", "new-word"],
+        )
+        self.assertEqual(jobs_body["jobs"][0]["action_tag_count"], 1)
+
+    def test_webhook_excludes_drop_on_send_new_word(self):
+        self.request("POST", "/api/projects/1/import", [make_task(text="Hello world")])
+        captured = {}
+
+        def fake_proxy(path, method="GET", data=None, timeout=5):
+            captured["payload"] = data
+            return 200, {"result": "ok"}
+
+        tags = [
+            {"left_pos": 0, "right_pos": 5, "type": "new-word"},
+            {"left_pos": 6, "right_pos": 11, "type": "spelling"},
+        ]
+        with patch.object(server, "proxy_request", side_effect=fake_proxy):
+            status, _ = self.request("POST", "/api/result", {
+                "id": 1, "text": "Hello world", "tags": tags,
+            })
+
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            [tag["type"] for tag in captured["payload"]["annotation"]["tags"]],
+            ["spelling"],
+        )
+        self.assertEqual(
+            [tag["type"] for tag in captured["payload"]["task"]["data"]["tags"]],
+            ["spelling"],
+        )
+        self.assertEqual(
+            [tag["type"] for tag in server.repo.get_job(1)["data"]["tags"]],
+            ["new-word", "spelling"],
+        )
 
     def test_job_tags_endpoint_returns_action_tag_count(self):
         self.request("POST", "/api/projects/1/import", [make_task(text="Hello world")])

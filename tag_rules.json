@@ -3,5 +3,8 @@
     "hyphenised",
     "romanism",
     "hyphenated-multi-variant"
+  ],
+  "drop_on_send": [
+    "new-word"
   ]
 }

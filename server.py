@@ -40,12 +40,6 @@ TAG_COLOR_CONFIG_FILE = Path(os.environ.get(
     str(Path(__file__).parent / "tag_color_config.json"),
 ))
 
-DEFAULT_ACTION_REQUIRED_TAGS = {
-    "hyphenised",
-    "romanism",
-    "hyphenated-multi-variant",
-}
-
 DEFAULT_TAG_COLORS = [
     {"tag": "deromanised-auto-ranker", "color": "#e83e8c"},
     {"tag": "dehyphenised-auto-ranker", "color": "#20c997"},
@@ -62,24 +56,41 @@ DEFAULT_TAG_COLORS = [
     {"tag": "email", "color": "#e83e8c"},
     {"tag": "phone", "color": "#6610f2"},
     {"tag": "dehyphenised-auto", "color": "#17a2b8"},
+    {"tag": "new-word", "color": "#8c7a5b"},
 ]
 
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
-def load_action_required_tags(path):
+def _tag_rule_set(rules, key, path):
+    values = rules.get(key)
+    if not isinstance(values, list):
+        raise ValueError(f"{path}: {key} must be a list")
+    result = set()
+    for value in values:
+        if not isinstance(value, str):
+            raise ValueError(f"{path}: {key} entries must be strings")
+        tag = value.strip().lower()
+        if not tag:
+            raise ValueError(f"{path}: {key} entries must not be empty")
+        result.add(tag)
+    return result
+
+
+def load_tag_rules(path):
     try:
         with open(path, "r", encoding="utf-8") as f:
             rules = json.load(f)
-        values = rules.get("action_required") if isinstance(rules, dict) else None
-        if not isinstance(values, list):
-            raise ValueError("action_required must be a list")
-        return {str(value).strip().lower() for value in values if str(value).strip()}
-    except FileNotFoundError:
-        logger.warning("Tag rules file not found: %s; using action defaults", path)
-    except Exception as e:
-        logger.warning("Invalid tag rules file %s: %s; using action defaults", path, e)
-    return {value.lower() for value in DEFAULT_ACTION_REQUIRED_TAGS}
+    except OSError as error:
+        raise RuntimeError(f"Could not read tag rules file {path}: {error}") from error
+    except ValueError as error:
+        raise ValueError(f"Invalid JSON in tag rules file {path}: {error}") from error
+    if not isinstance(rules, dict):
+        raise ValueError(f"{path}: tag rules must be an object")
+    return (
+        _tag_rule_set(rules, "action_required", path),
+        _tag_rule_set(rules, "drop_on_send", path),
+    )
 
 
 def load_tag_colors(path):
@@ -109,8 +120,9 @@ def load_tag_colors(path):
     return [dict(entry) for entry in DEFAULT_TAG_COLORS]
 
 
-ACTION_REQUIRED_TAGS = load_action_required_tags(TAG_RULES_FILE)
+ACTION_REQUIRED_TAGS, DROP_ON_SEND_TAGS = load_tag_rules(TAG_RULES_FILE)
 logger.info("Action-required tags: %s", ", ".join(sorted(ACTION_REQUIRED_TAGS)))
+logger.info("Drop-on-send tags: %s", ", ".join(sorted(DROP_ON_SEND_TAGS)))
 
 TAG_COLORS = load_tag_colors(TAG_COLOR_CONFIG_FILE)
 logger.info("Tag colors: %s", ", ".join(f"{entry['tag']}={entry['color']}" for entry in TAG_COLORS))
@@ -180,7 +192,11 @@ def proxy_raw_request(path, method="GET", data=None, timeout=5):
 
 
 def tags_for_ranker(job, text=None):
-    return task_tags(job, text=text)
+    return [
+        tag for tag in task_tags(job, text=text)
+        if str(tag.get("type", "")).strip().lower()
+        not in DROP_ON_SEND_TAGS
+    ]
 
 
 def build_webhook_payload(job, final_text):
