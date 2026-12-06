@@ -88,7 +88,7 @@ Rules and invariants:
 - Duplicate source keys are skipped; existing task content and status are preserved.
 - Tasks without those coordinates are accepted but cannot be deduplicated.
 - Valid stored statuses: `queued`, `approved`, `skipped`.
-- The UI label “Rejected” maps to stored status `skipped`.
+- The UI labels “Rejected” and “Turkism” map to stored status `skipped`; Turkism is distinguished only in review logs by `status=turkism`.
 - Tags are explicit metadata in `data.tags`; they are never inferred from prediction score.
 - Tag offsets use `left_pos` inclusive and `right_pos` exclusive character offsets.
 - Tags preserve `source_word`, the original pre-correction span, and `original`, the displayed span at review load, when applying candidates or editing text. `original` lets ranker-server detect operator edits; text-tagger does not interpret it as a tag-type conversion.
@@ -171,7 +171,7 @@ A different Compose project name or working directory also creates a different n
 | `POST` | `/api/result` | Approve, persist final text/tags, send webhook |
 | `POST` | `/api/unapprove` | Notify upstream and return approved job to `queued` |
 | `POST` | `/api/reopen` | Return rejected job to `queued` |
-| `POST` | `/api/skip` | Reject or skip a job after the upstream webhook succeeds |
+| `POST` | `/api/skip` | Reject, mark Turkism, or skip a job after the upstream webhook succeeds |
 | `POST` | `/api/next-batch` | Ask upstream for more sentences |
 | `POST` | `/api/export` | Proxy the upstream manual-corpus export unchanged |
 | `POST` | `/api/token/refresh` | Static token-refresh stub |
@@ -193,7 +193,7 @@ A different Compose project name or working directory also creates a different n
 - The Segment panel lists every tag on the selected exact span as a label, ordered by `tag_color_config.json` priority. Each label dot uses that tag's configured color; the first label is the same tag used for the word background.
 - `tags left` is the sum of `action_tag_count` values for resident pending jobs; per-item and document tag totals remain unchanged.
 - “Tag types under review” unions `tag_types` across resident pending jobs, so it stays batch-scoped and does not change when a different sentence is opened.
-- Approve, Reject, and Skip are disabled while their request is in flight. Reject is available for queued, reviewing, and approved items; skipped items must be reopened first.
+- Approve, Reject, Turkism, and Skip are disabled while their request is in flight. Reject and Turkism are available for queued, reviewing, and approved items; skipped items must be reopened first.
 - A failed upstream webhook leaves the local status and edits unchanged. The existing toast reports the HTTP status and upstream detail so the action can be retried.
 - Approving the final resident item loads the next window automatically. If no work remains, `/api/next-batch` is requested.
 
@@ -206,6 +206,7 @@ and each action failure:
 Importing... [status=imported; job_id=7; file='doc.pdf'; relative_path='nested'; page=0; sentence=12; text='Ana Sözü bir cümle...']
 Submitting... [status=approved; job_id=7; file='doc.pdf'; relative_path='nested'; page=0; sentence=12; text='Ana Sözü bir cümle...']
 Submitting... [status=rejected; job_id=7; file='doc.pdf'; relative_path='nested'; page=0; sentence=12; text='Ana Sözü bir cümle...']
+Submitting... [status=turkism; job_id=7; file='doc.pdf'; relative_path='nested'; page=0; sentence=12; text='Ana Sözü bir cümle...']
 Skipping... [status=skipped; job_id=7; file='doc.pdf'; relative_path='nested'; page=0; sentence=12; text='Ana Sözü bir cümle...']
 Submitting... [status=failed; job_id=7; file='doc.pdf'; relative_path='nested'; page=0; sentence=12; text='Ana Sözü bir cümle...'; reason='ranker webhook failed: 500']
 ```
@@ -240,6 +241,7 @@ Basic payloads sent upstream:
 
 - Approval: curated final text plus all `task.data.tags` and `annotation.tags`, including `source_word`. The proxy stores that final text locally as `corrected_text` while leaving `raw_text` unchanged.
 - Rejection: `status` choice `Rejected`, without tags.
+- Turkism: `status` choice `Turkism` with a full-span `turkism` tag on both `task.data.tags` and `annotation.tags`; the tag covers the entire `raw_text` and carries `source_word`.
 - Unapprove: `ANNOTATION_DELETED` with task coordinates so upstream can delete learned transitions.
 - Score refresh: `POST /predict` with `tasks[].data.raw_text`.
 - Batch request: one `POST /push` call with `{"project": "1"}`. The ranker dispatches its configured `batch_size` and returns `count`. If the ranker missed startup setup, its `/push` handler initializes the project from this ID automatically.

@@ -784,6 +784,62 @@ class ServerEndpointsTest(unittest.TestCase):
         self.assertNotIn("tags", captured["payload"]["task"]["data"])
         self.assertEqual(server.repo.get_job(1)["status"], "skipped")
 
+    def test_turkism_action_sends_full_span_tag_and_skips(self):
+        text = "Hello world"
+        self.request("POST", "/api/projects/1/import", [make_task(text=text)])
+        captured = {}
+
+        def fake_proxy(path, method="GET", data=None, timeout=5):
+            captured["path"] = path
+            captured["payload"] = data
+            return 200, {"result": "ok"}
+
+        with patch.object(server, "proxy_request", side_effect=fake_proxy):
+            with self.assertLogs("backlog", level="INFO") as logs:
+                status, body = self.request(
+                    "POST", "/api/skip", {"id": 1, "action": "turkism"},
+                )
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body["status"], "skipped")
+        expected_tag = {
+            "left_pos": 0,
+            "right_pos": len(text),
+            "type": "turkism",
+            "source_word": text,
+        }
+        self.assertEqual(
+            captured["payload"]["annotation"]["result"][0]["value"]["choices"],
+            ["Turkism"],
+        )
+        self.assertEqual(captured["payload"]["annotation"]["tags"], [expected_tag])
+        self.assertEqual(captured["payload"]["task"]["data"]["tags"], [expected_tag])
+        self.assertNotIn(
+            "curated",
+            [
+                item["from_name"]
+                for item in captured["payload"]["annotation"]["result"]
+            ],
+        )
+        self.assertEqual(server.repo.get_job(1)["status"], "skipped")
+        lines = [
+            record.getMessage() for record in logs.records
+            if "[status=turkism;" in record.getMessage()
+        ]
+        self.assertEqual(len(lines), 1)
+
+    def test_turkism_webhook_failure_leaves_status_unchanged(self):
+        self.request("POST", "/api/projects/1/import", [make_task()])
+
+        with patch.object(server, "proxy_request", return_value=(500, {"error": "down"})):
+            status, body = self.request(
+                "POST", "/api/skip", {"id": 1, "action": "turkism"},
+            )
+
+        self.assertEqual(status, 500)
+        self.assertEqual(body["status"], "error")
+        self.assertEqual(server.repo.get_job(1)["status"], "queued")
+
     def test_reject_action_logs_submitting_with_rejected_status(self):
         self.request("POST", "/api/projects/1/import", [make_task(text="Hello world")])
 

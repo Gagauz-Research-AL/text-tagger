@@ -577,6 +577,46 @@ function mergeWindowJobs(existing, incoming, offset) {
   return [...carried, ...fresh];
 }
 
+function floatingCandidatePosition(anchorRect, candidateSize, viewportSize, options = {}) {
+  const anchor = anchorRect || {};
+  const candidate = candidateSize || {};
+  const viewport = viewportSize || {};
+  const gap = Number.isFinite(options.gap) ? options.gap : 10;
+  const margin = Number.isFinite(options.margin) ? options.margin : 8;
+  const anchorLeft = Number(anchor.left) || 0;
+  const anchorTop = Number(anchor.top) || 0;
+  const anchorWidth = Math.max(0, Number(anchor.width) || 0);
+  const anchorHeight = Math.max(0, Number(anchor.height) || 0);
+  const candidateWidth = Math.max(0, Number(candidate.width) || 0);
+  const candidateHeight = Math.max(0, Number(candidate.height) || 0);
+  const viewportWidth = Math.max(0, Number(viewport.width) || 0);
+  const viewportHeight = Math.max(0, Number(viewport.height) || 0);
+
+  const maxLeft = Math.max(margin, viewportWidth - candidateWidth - margin);
+  const left = Math.min(
+    Math.max(margin, anchorLeft + anchorWidth / 2 - candidateWidth / 2),
+    maxLeft,
+  );
+
+  let top = anchorTop + anchorHeight + gap;
+  let placement = "below";
+  if (top + candidateHeight > viewportHeight - margin) {
+    const above = anchorTop - gap - candidateHeight;
+    if (above >= margin) {
+      top = above;
+      placement = "above";
+    } else {
+      top = Math.max(margin, viewportHeight - candidateHeight - margin);
+    }
+  }
+
+  return {
+    left: Math.round(left),
+    top: Math.round(top),
+    placement,
+  };
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     makeJob,
@@ -607,5 +647,6 @@ if (typeof module !== "undefined") {
     pendingActionTagCount,
     nextBatchButtonState,
     formatProbability,
+    floatingCandidatePosition,
   };
 }

@@ -29,6 +29,7 @@ const {
   pendingActionTagCount,
   nextBatchButtonState,
   formatProbability,
+  floatingCandidatePosition,
 } = require("./logic.js");
 
 let failures = 0;
@@ -592,6 +593,44 @@ check("jump page clamps below one", pageFromInput("0", 20), 0);
 check("jump page truncates decimals", pageFromInput("2.9", 20), 1);
 check("jump page rejects empty input", pageFromInput("", 20), null);
 check("jump page rejects non-numeric input", pageFromInput("abc", 20), null);
+
+// --- floating first candidate placement ----------------------------------
+check("floating candidate centers below the clicked word",
+  floatingCandidatePosition(
+    { left: 200, top: 100, width: 60, height: 20 },
+    { width: 220, height: 60 },
+    { width: 1000, height: 800 },
+  ),
+  { left: 120, top: 130, placement: "below" });
+check("floating candidate clamps inside the right viewport edge",
+  floatingCandidatePosition(
+    { left: 930, top: 100, width: 60, height: 20 },
+    { width: 220, height: 60 },
+    { width: 1000, height: 800 },
+  ),
+  { left: 772, top: 130, placement: "below" });
+check("floating candidate flips above when it would overflow below",
+  floatingCandidatePosition(
+    { left: 200, top: 740, width: 60, height: 20 },
+    { width: 220, height: 60 },
+    { width: 1000, height: 800 },
+  ),
+  { left: 120, top: 670, placement: "above" });
+check("floating candidate clamps when neither side fits",
+  floatingCandidatePosition(
+    { left: 500, top: 300, width: 40, height: 20 },
+    { width: 220, height: 700 },
+    { width: 1000, height: 760 },
+  ),
+  { left: 410, top: 52, placement: "below" });
+check("floating candidate honors gap and margin options",
+  floatingCandidatePosition(
+    { left: 0, top: 0, width: 10, height: 10 },
+    { width: 100, height: 40 },
+    { width: 320, height: 200 },
+    { gap: 4, margin: 12 },
+  ),
+  { left: 12, top: 14, placement: "below" });
 
 if (failures) {
   console.error(`\n${failures} failure(s)`);

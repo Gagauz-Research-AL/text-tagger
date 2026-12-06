@@ -53,6 +53,7 @@ REVIEW_ACTIONS = {
     "imported": "Importing...",
     "approved": "Submitting...",
     "rejected": "Submitting...",
+    "turkism": "Submitting...",
     "unapproved": "Unapproving...",
     "skipped": "Skipping...",
     "reopened": "Reopening...",

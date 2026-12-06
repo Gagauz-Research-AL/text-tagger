@@ -222,6 +222,18 @@
     color: var(--bad);
     transform: translateY(-1px);
   }
+  .pill-turkism {
+    background: rgba(155, 123, 77, 0.12);
+    border-color: rgba(155, 123, 77, 0.38);
+    color: var(--warn);
+    padding: 12px 21px;
+  }
+  .pill-turkism:hover {
+    background: rgba(155, 123, 77, 0.2);
+    border-color: var(--warn);
+    color: var(--warn);
+    transform: translateY(-1px);
+  }
   .pill.small { padding: 10px 15px; font-size: 10px; }
   .arrow { font-size: 13px; line-height: 0.8; }
 
@@ -989,6 +1001,81 @@
   .preview-text.original { color: var(--muted); text-decoration: line-through; text-decoration-color: rgba(33, 33, 33, 0.24); }
   .preview-text.proposed { font-weight: 500; }
 
+  .floating-candidate {
+    position: fixed;
+    z-index: 30;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 24px;
+    gap: 6px 10px;
+    width: min(236px, calc(100vw - 16px));
+    padding: 10px 12px 12px;
+    border: 1px solid rgba(255, 255, 255, 0.68);
+    border-radius: 16px;
+    background: rgba(239, 244, 249, 0.96);
+    box-shadow: 0 24px 54px -24px rgba(0, 0, 0, 0.55), 0 1px 0 rgba(255, 255, 255, 0.7) inset;
+    backdrop-filter: blur(18px);
+    animation: floating-candidate-in 0.14s ease-out;
+  }
+  .floating-candidate::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    width: 10px;
+    height: 10px;
+    border-right: 1px solid rgba(255, 255, 255, 0.68);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.68);
+    background: rgba(239, 244, 249, 0.96);
+    transform: translateX(-50%) rotate(45deg);
+  }
+  .floating-candidate.place-below::after { top: -6px; transform: translateX(-50%) rotate(225deg); }
+  .floating-candidate.place-above::after { bottom: -6px; }
+  .floating-candidate-label {
+    grid-column: 1 / -1;
+    color: rgba(33, 33, 33, 0.48);
+    font-size: 7.5px;
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+  .floating-candidate-label b {
+    margin-left: 5px;
+    color: rgba(33, 33, 33, 0.72);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+  .floating-candidate-value {
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font: 500 15px/1.35 var(--sans);
+    letter-spacing: -0.02em;
+    text-align: left;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+  .floating-candidate-value:hover { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+  .floating-candidate-value:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; border-radius: 4px; }
+  .floating-candidate-close {
+    align-self: start;
+    justify-self: end;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: rgba(33, 33, 33, 0.42);
+    font: 400 16px/1 var(--sans);
+    cursor: pointer;
+  }
+  .floating-candidate-close:hover { color: var(--ink); background: rgba(255, 255, 255, 0.5); }
+  @keyframes floating-candidate-in {
+    from { opacity: 0; transform: translateY(3px) scale(0.98); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
   .controls { display: flex; align-items: center; gap: 7px; }
   .circle-btn {
     display: inline-grid;
@@ -1573,6 +1660,7 @@
                   <span v-else>Reject</span>
                   <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 2l6 6M8 2 2 8"/></svg>
                 </button>
+                <button class="pill pill-turkism" :disabled="!canTurkism" @click="turkism">Turkism</button>
               </div>
             </div>
           </div>
@@ -1629,6 +1717,19 @@
     </div>
   </footer>
 
+  <div v-if="floatingCandidate" ref="floatingCandidate"
+       class="floating-candidate" :class="'place-' + floatingCandidate.placement"
+       :style="{ left: floatingCandidate.left + 'px', top: floatingCandidate.top + 'px' }"
+       role="dialog" aria-label="First replacement candidate">
+    <span class="floating-candidate-label">First candidate
+      <b>{{ pad(1) }} / {{ pad(floatingCandidate.total) }}</b>
+    </span>
+    <button type="button" class="floating-candidate-value"
+            @click="applyFloatingCandidate">{{ floatingCandidate.text }}</button>
+    <button type="button" class="floating-candidate-close"
+            @click="closeFloatingCandidate" aria-label="Close candidate">&times;</button>
+  </div>
+
   <div v-if="toast" class="toast">{{ toast }}</div>
 </div>
 <script>
@@ -1657,6 +1758,9 @@ createApp({
     selectionHandler: null, visibilityHandler: null,
     selectionRange: null, newTagType: "", customTagType: "",
     knownTagTypes: [], tagColors: [], actionRequiredTags: [],
+    floatingOpen: false,
+    floatingPosition: { left: 0, top: 0, placement: "below" },
+    floatingScrollHandler: null, floatingResizeHandler: null,
     history: [], future: [],
   }),
   computed: {
@@ -1696,6 +1800,17 @@ createApp({
     currentTags() {
       return spanTags(this.job, this.sel, this.tagColors);
     },
+    floatingCandidate() {
+      if (!this.floatingOpen || this.sel === null || !this.current) return null;
+      if (!this.current.candidates.length) return null;
+      return {
+        text: this.current.candidates[0],
+        total: this.current.candidates.length,
+        left: this.floatingPosition.left,
+        top: this.floatingPosition.top,
+        placement: this.floatingPosition.placement,
+      };
+    },
     tagsLeft() {
       return pendingActionTagCount(this.queue);
     },
@@ -1729,6 +1844,11 @@ createApp({
       return !!this.activeItem && !!this.job && !this.activeItem.submitting;
     },
     canReject() {
+      return !!this.activeItem && !!this.job
+        && !this.activeItem.submitting
+        && canRejectStatus(this.activeItem.status);
+    },
+    canTurkism() {
       return !!this.activeItem && !!this.job
         && !this.activeItem.submitting
         && canRejectStatus(this.activeItem.status);
@@ -1977,9 +2097,54 @@ createApp({
       const t = ev.target.closest(".tag");
       if (t) {
         this.select(+t.dataset.i, { prefill: true });
+        this.showFloatingCandidate(t);
       } else {
+        this.closeFloatingCandidate();
         this.syncSelectionWithCaret();
       }
+    },
+    selectedTagElement() {
+      const display = this.displayEl();
+      return display ? display.querySelector(".tag.selected") : null;
+    },
+    showFloatingCandidate(anchorEl) {
+      if (!this.current || !this.current.candidates.length) {
+        this.closeFloatingCandidate();
+        return;
+      }
+      this.floatingOpen = true;
+      this.$nextTick(() => this.positionFloatingCandidate(anchorEl));
+    },
+    positionFloatingCandidate(anchorEl) {
+      if (!this.floatingOpen || !this.current || !this.current.candidates.length) return;
+      const anchor = anchorEl || this.selectedTagElement();
+      if (!anchor || typeof anchor.getBoundingClientRect !== "function") {
+        this.closeFloatingCandidate();
+        return;
+      }
+      const rect = anchor.getBoundingClientRect();
+      const viewport = {
+        width: window.innerWidth || 0,
+        height: window.innerHeight || 0,
+      };
+      if (rect.bottom < 0 || rect.top > viewport.height
+          || rect.right < 0 || rect.left > viewport.width) {
+        this.closeFloatingCandidate();
+        return;
+      }
+      const popover = this.$refs.floatingCandidate;
+      const size = popover
+        ? { width: popover.offsetWidth, height: popover.offsetHeight }
+        : { width: 230, height: 88 };
+      this.floatingPosition = floatingCandidatePosition(rect, size, viewport);
+    },
+    closeFloatingCandidate() {
+      this.floatingOpen = false;
+    },
+    applyFloatingCandidate() {
+      if (!this.current || !this.current.candidates.length) return;
+      this.applySpecificCandidate(0);
+      this.closeFloatingCandidate();
     },
     onEnter(ev) {
       if (ev.isComposing) return;
@@ -2004,6 +2169,7 @@ createApp({
       this.syncSelectionWithCaret();
     },
     select(i, options = {}) {
+      this.closeFloatingCandidate();
       this.sel = i;
       this.cand = 0;
       this.retypeText = "";
@@ -2047,6 +2213,7 @@ createApp({
     },
     applyCandidate() {
       if (this.sel === null) return;
+      this.closeFloatingCandidate();
       const u = this.job.underlines[this.sel];
       if (u.candidates.length) {
         this.pushHistory(this.caretOffset());
@@ -2060,6 +2227,7 @@ createApp({
     },
     retype() {
       if (this.sel !== null && this.retypeText.trim()) {
+        this.closeFloatingCandidate();
         this.pushHistory(this.caretOffset());
         replaceSegment(this.job, this.sel, this.retypeText);
         this.retypeText = "";
@@ -2067,6 +2235,7 @@ createApp({
       }
     },
     dropUnderline() {
+      this.closeFloatingCandidate();
       if (this.sel !== null) {
         this.pushHistory(this.caretOffset());
         drop(this.job, this.sel);
@@ -2183,6 +2352,7 @@ createApp({
       item.retypeText = this.retypeText;
     },
     clearEditor() {
+      this.closeFloatingCandidate();
       this.activeId = null;
       this.job = null;
       this.sel = null;
@@ -2329,6 +2499,7 @@ createApp({
       }
     },
     async loadItem(item) {
+      this.closeFloatingCandidate();
       this.saveActive();
       this.selectionRange = null;
       this.newTagType = "";
@@ -2413,7 +2584,7 @@ createApp({
     },
     async skipItem(item, action = "skip") {
       if (!item || item.submitting) return;
-      if (action !== "reject" && item.status === "approved") return;
+      if (action !== "reject" && action !== "turkism" && item.status === "approved") return;
       const id = item.id;
       item.submitting = true;
 
@@ -2439,11 +2610,19 @@ createApp({
         item.status = "skipped";
         item.dirty = false;
       } catch (e) {
-        this.toast = (action === "reject" ? "failed to reject: " : "failed to skip: ") + e;
+        const failure = action === "reject"
+          ? "reject"
+          : action === "turkism" ? "mark Turkism" : "skip";
+        this.toast = "failed to " + failure + ": " + e;
         setTimeout(() => (this.toast = ""), 5000);
         return;
       } finally {
         item.submitting = false;
+      }
+
+      if (action === "turkism") {
+        this.toast = "marked Turkism · " + id;
+        setTimeout(() => (this.toast = ""), 3000);
       }
 
       if (this.activeId === id) {
@@ -2683,6 +2862,10 @@ createApp({
       if (!this.canReject) return;
       await this.skipItem(this.activeItem, "reject");
     },
+    async turkism() {
+      if (!this.canTurkism) return;
+      await this.skipItem(this.activeItem, "turkism");
+    },
   },
     async mounted() {
       window.__tt = this;
@@ -2690,8 +2873,16 @@ createApp({
       this.visibilityHandler = () => {
         if (!document.hidden) this.pollMetadata();
       };
+      this.floatingScrollHandler = () => {
+        if (this.floatingOpen) this.positionFloatingCandidate();
+      };
+      this.floatingResizeHandler = () => {
+        if (this.floatingOpen) this.positionFloatingCandidate();
+      };
       document.addEventListener("selectionchange", this.selectionHandler);
       document.addEventListener("visibilitychange", this.visibilityHandler);
+      window.addEventListener("scroll", this.floatingScrollHandler, true);
+      window.addEventListener("resize", this.floatingResizeHandler);
       try {
         const res = await fetch("/api/ui-config", { cache: "no-store" });
         if (!res.ok) throw new Error("HTTP " + res.status);
@@ -2728,6 +2919,12 @@ createApp({
       }
       if (this.visibilityHandler) {
         document.removeEventListener("visibilitychange", this.visibilityHandler);
+      }
+      if (this.floatingScrollHandler) {
+        window.removeEventListener("scroll", this.floatingScrollHandler, true);
+      }
+      if (this.floatingResizeHandler) {
+        window.removeEventListener("resize", this.floatingResizeHandler);
       }
     },
 

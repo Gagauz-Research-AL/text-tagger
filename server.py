@@ -282,6 +282,57 @@ def build_rejection_payload(job):
     }
 
 
+def build_turkism_payload(job):
+    try:
+        task_id = int(job["id"])
+    except (TypeError, ValueError):
+        task_id = job["id"]
+
+    data = dict(job.get("data") or {})
+    raw_text = data.get("raw_text")
+    if not isinstance(raw_text, str):
+        raw_text = task_text(job)
+    tag = {
+        "left_pos": 0,
+        "right_pos": len(raw_text),
+        "type": "turkism",
+        "source_word": raw_text,
+    }
+    data["tags"] = [tag]
+    if "underlines" in data:
+        data["underlines"] = [tag]
+
+    now = utc_now()
+    return {
+        "project": {"id": PROJECT_ID_INT, "title": "text-tagger"},
+        "action": "ANNOTATION_CREATED",
+        "task": {
+            "id": task_id,
+            "data": data,
+            "project": PROJECT_ID_INT,
+            "created_at": job.get("created_at"),
+            "updated_at": job.get("updated_at"),
+        },
+        "annotation": {
+            "id": task_id,
+            "task": task_id,
+            "project": PROJECT_ID_INT,
+            "completed_by": ANNOTATOR_ID,
+            "tags": [tag],
+            "result": [{
+                "from_name": "status",
+                "to_name": "original",
+                "type": "choices",
+                "value": {"choices": ["Turkism"]},
+            }],
+            "was_cancelled": False,
+            "ground_truth": False,
+            "created_at": now,
+            "updated_at": now,
+        },
+    }
+
+
 def build_unapprove_payload(job):
     try:
         task_id = int(job["id"])
@@ -673,7 +724,16 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/api/unapprove", "/api/reopen", "/api/skip"):
                 job_id = raw.get("id")
                 if path == "/api/skip":
-                    action = "rejected" if raw.get("action") == "reject" else "skipped"
+                    requested_action = raw.get("action")
+                    if requested_action == "reject":
+                        action = "rejected"
+                        payload_builder = build_rejection_payload
+                    elif requested_action == "turkism":
+                        action = "turkism"
+                        payload_builder = build_turkism_payload
+                    else:
+                        action = "skipped"
+                        payload_builder = build_rejection_payload
                     job = repo.get_job(job_id)
                     if not job:
                         log_review_failure(
@@ -683,7 +743,7 @@ class Handler(BaseHTTPRequestHandler):
                         return
 
                     code, response = proxy_request(
-                        "/webhook", "POST", build_rejection_payload(job), timeout=7,
+                        "/webhook", "POST", payload_builder(job), timeout=7,
                     )
                     if not (200 <= code < 300):
                         logger.warning(
@@ -706,7 +766,7 @@ class Handler(BaseHTTPRequestHandler):
                     repo.update_status(
                         job_id,
                         "skipped",
-                        log_status="rejected" if action == "rejected" else None,
+                        log_status=None if action == "skipped" else action,
                     )
                     self._json(200, {"status": "skipped", "id": job_id})
                     return
