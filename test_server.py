@@ -114,6 +114,7 @@ class ServerEndpointsTest(unittest.TestCase):
                 "email",
                 "phone",
                 "dehyphenised-auto",
+                "deromanised-auto",
                 "new-word",
             ],
         )

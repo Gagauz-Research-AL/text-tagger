@@ -14,5 +14,6 @@
   {"tag": "email", "color": "#e83e8c"},
   {"tag": "phone", "color": "#6610f2"},
   {"tag": "dehyphenised-auto", "color": "#17a2b8"},
+  {"tag": "deromanised-auto", "color": "#8a7fb0"},
   {"tag": "new-word", "color": "#8c7a5b"}
 ]
