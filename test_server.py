@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import server
+from auth import ROLE_VERIFIER, AuthStore
 from backlog import SqliteBacklogRepository
 
 
@@ -36,37 +37,71 @@ def make_task(file_name="doc.txt", page_nr=0, sentence_index=1, text="Hello worl
 class ServerEndpointsTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        server.SERVICE_API_KEY = "test-service-key"
         cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
         cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
         cls.thread.start()
         cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+        cls.internal_httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.InternalHandler)
+        cls.internal_thread = threading.Thread(
+            target=cls.internal_httpd.serve_forever, daemon=True,
+        )
+        cls.internal_thread.start()
+        cls.internal_base = f"http://127.0.0.1:{cls.internal_httpd.server_address[1]}"
 
     @classmethod
     def tearDownClass(cls):
-        cls.httpd.shutdown()
-        cls.httpd.server_close()
-        cls.thread.join(timeout=2)
+        for httpd, thread in (
+            (cls.httpd, cls.thread),
+            (cls.internal_httpd, cls.internal_thread),
+        ):
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join(timeout=2)
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.path = Path(self.tmp.name) / "backlog.sqlite3"
         server.repo = SqliteBacklogRepository(self.path)
+        server.auth = AuthStore(Path(self.tmp.name) / "auth.sqlite3")
+        server.login_limiter = server.RateLimiter(10, 300)
+        server.register_limiter = server.RateLimiter(5, 3600)
+        server.reset_limiter = server.RateLimiter(5, 3600)
+        self.user = server.auth.create_user(
+            "tester",
+            "correct-horse-battery",
+            "correct recovery passphrase",
+            ROLE_VERIFIER,
+        )
+        self.token, _ = server.auth.issue_session(self.user)
 
     def tearDown(self):
         server.repo.close()
+        server.auth.close()
         self.tmp.cleanup()
 
-    def request(self, method, path, payload=None):
-        status, body, _ = self.request_with_headers(method, path, payload)
+    def request(self, method, path, payload=None, authenticated=True):
+        status, body, _ = self.request_with_headers(
+            method, path, payload, authenticated=authenticated,
+        )
         return status, body
 
-    def request_with_headers(self, method, path, payload=None):
+    def request_with_headers(self, method, path, payload=None, authenticated=True):
         data = None
         if payload is not None:
             data = json.dumps(payload).encode()
-        req = urllib.request.Request(self.base + path, data=data, method=method)
+        base = self.base
+        if method == "POST" and server.is_service_import_path(
+            path.split("?", 1)[0].rstrip("/"),
+        ):
+            base = self.internal_base
+        req = urllib.request.Request(base + path, data=data, method=method)
         if data is not None:
             req.add_header("Content-Type", "application/json")
+        if authenticated and base == self.base:
+            req.add_header("Cookie", f"{server.COOKIE_NAME}={self.token}")
+        if base == self.internal_base:
+            req.add_header("Authorization", f"Token {server.SERVICE_API_KEY}")
         try:
             with urllib.request.urlopen(req, timeout=5) as response:
                 raw = response.read().decode()
@@ -635,14 +670,14 @@ class ServerEndpointsTest(unittest.TestCase):
         self.assertEqual(body["jobs"][1]["status"], "queued")
         self.assertEqual(body["jobs"][1]["text"], "Second")
 
-    def test_users_endpoint_resolves_annotator(self):
-        status, body = self.request("GET", "/api/users/1/")
+    def test_users_endpoint_resolves_current_user(self):
+        status, body = self.request("GET", f"/api/users/{self.user['user_id']}/")
 
         self.assertEqual(status, 200)
-        self.assertEqual(body["id"], 1)
-        self.assertEqual(body["username"], "annotator")
+        self.assertEqual(body["id"], self.user["user_id"])
+        self.assertEqual(body["username"], "tester")
 
-        status, _ = self.request("GET", "/api/users/2/")
+        status, _ = self.request("GET", "/api/users/other/")
         self.assertEqual(status, 404)
 
     def test_load_tag_rules_reads_both_lists_and_lowercases(self):
@@ -1140,7 +1175,13 @@ class ServerEndpointsTest(unittest.TestCase):
         self.assertEqual(captured["method"], "POST")
         self.assertEqual(captured["payload"]["task"]["data"]["raw_text"], "Original text")
         self.assertEqual(captured["payload"]["annotation"]["result"][0]["value"]["text"], ["Edited text"])
-        self.assertEqual(captured["payload"]["annotation"]["completed_by"], 1)
+        self.assertEqual(
+            captured["payload"]["annotation"]["author"],
+            {
+                "author_id": self.user["user_id"],
+                "author_username": "tester",
+            },
+        )
         self.assertEqual(captured["payload"]["project"]["id"], 1)
         self.assertEqual(server.repo.get_job(1)["status"], "approved")
 

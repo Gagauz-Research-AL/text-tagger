@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · text-tagger</title>
+<link rel="stylesheet" href="/static/auth.css">
+</head>
+<body data-page="login">
+<main class="auth-shell">
+  <div class="auth-brand" aria-label="text-tagger">
+    <svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M15.7 3.2h9.1v9.1L12.7 24.4a1.9 1.9 0 0 1-2.7 0l-6.4-6.4a1.9 1.9 0 0 1 0-2.7L15.7 3.2Z"/>
+      <circle cx="20.2" cy="7.8" r="1.6"/>
+    </svg>
+    <span class="brand-words"><b>TEXT</b><span>TAGGER</span></span>
+  </div>
+  <section class="auth-card">
+    <div class="auth-topline"><span>Text refinement studio</span><span>Human review</span></div>
+    <h1>Sign in</h1>
+    <p class="sub">Use your text-tagger username and login password.</p>
+    <p class="notice" id="notice" hidden></p>
+    <form id="login-form" autocomplete="on">
+      <label for="login-username">Username</label>
+      <input id="login-username" name="username" autocomplete="username" required>
+      <label for="login-password">Password</label>
+      <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+      <button type="submit" class="auth-submit">Sign in <span class="arrow">&rarr;</span></button>
+      <p class="error" id="login-error" role="status"></p>
+    </form>
+    <div class="links">
+      <a href="/reset-password">Reset password</a>
+    </div>
+    <p class="hint">Registration is invite-only. Use the registration link from your administrator.</p>
+  </section>
+</main>
+<script src="/static/auth.js"></script>
+</body>
+</html>

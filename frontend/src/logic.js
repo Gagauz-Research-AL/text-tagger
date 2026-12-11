@@ -617,8 +617,7 @@ function floatingCandidatePosition(anchorRect, candidateSize, viewportSize, opti
   };
 }
 
-if (typeof module !== "undefined") {
-  module.exports = {
+export {
     makeJob,
     piecesOf,
     displayProjection,
@@ -648,5 +647,4 @@ if (typeof module !== "undefined") {
     nextBatchButtonState,
     formatProbability,
     floatingCandidatePosition,
-  };
-}
+};

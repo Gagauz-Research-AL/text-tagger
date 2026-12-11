@@ -1,6 +1,6 @@
-// Node test for static/logic.js — expectations recorded from observed
+// Node test for frontend/src/logic.js — expectations recorded from observed
 // behaviour of the pure logic (probe run), snapshotted into assertions.
-const {
+import {
   makeJob,
   piecesOf,
   displayProjection,
@@ -30,7 +30,8 @@ const {
   nextBatchButtonState,
   formatProbability,
   floatingCandidatePosition,
-} = require("./logic.js");
+} from "./logic.js";
+import { readFileSync } from "node:fs";
 
 let failures = 0;
 function check(name, actual, expected) {
@@ -248,7 +249,7 @@ check("legend entries append custom known tags with fallback color",
   tagLegendEntries([{ tag: "high", color: "#111111" }], ["High", "", "custom", "custom"]),
   [{ tag: "high", color: "#111111" }, { tag: "custom", color: null }]);
 check("legend entries handle empty inputs", tagLegendEntries(null, null), []);
-const actualTagColors = require("../tag_color_config.json");
+const actualTagColors = JSON.parse(readFileSync(new URL("../../tag_color_config.json", import.meta.url), "utf8"));
 check("legend includes configured new-word last",
   tagLegendEntries(actualTagColors, []).slice(-1),
   [{ tag: "new-word", color: "#8c7a5b" }]);

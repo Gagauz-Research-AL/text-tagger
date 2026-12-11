@@ -4,25 +4,52 @@
 
 `text-tagger` is a focused human-review interface and a drop-in replacement for the Label Studio API surface used by the upstream ranker. It gives reviewers a fast way to inspect ranked sentences, edit or add tags, and approve or reject items. It runs as a small proxy with a built-in Vue UI and persists the queue in a local SQLite database.
 
+Create local secrets first (never commit `.env`):
+
+```bash
+cp .env.template .env
+# edit .env and replace both change-me secrets
+```
+
 Run the proxy and ranking service together:
 
 ```bash
 docker compose up --build
 ```
 
-Open <http://localhost:8080>. The first run builds the proxy image, pulls the ranker image, creates persistent volumes, and wires the two services together internally.
+Open <http://localhost:8080> and sign in. Before the first login, create an
+initial administrator and invite reviewers with the CLI:
+
+```bash
+docker compose run --rm text-tagger python3 auth_cli.py create-user alice --role ADMIN
+docker compose run --rm text-tagger python3 auth_cli.py create-invite --role VERIFIER
+```
+
+Registering a reviewer requires an invite link. Use the code printed by
+`create-invite` in a URL like
+`http://localhost:8080/register?invite=<code>`. The login page has no
+registration form; registration is reachable only through that invite link.
 
 For local development:
 
 ```bash
-BACKLOG_DB=./backlog.sqlite3 python3 server.py --host 127.0.0.1 --port 8080
+python3 -m pip install -r requirements.txt
+cd frontend && npm ci && npm run build && cd ..
+cp .env.template .env   # edit secrets
+python3 auth_cli.py create-user alice --role ADMIN
+python3 server.py --host 127.0.0.1 --port 8080
 ```
+
+The public UI/API listens on `8080`; the internal health and ranker service
+port `8081` listens on the same bind address and must not be published to the
+host. Authentication pages are `/login` and `/reset-password`.
 
 Tests:
 
 ```bash
 python3 -m unittest discover -v
-node static/logic.test.js
+node frontend/src/logic.test.mjs
+(cd frontend && npm run build)
 ```
 
 ---
@@ -31,21 +58,24 @@ node static/logic.test.js
 
 ### What this repository is
 
-A dependency-light Python HTTP proxy and a static Vue 3 UI for reviewing sentence-level text-tagging tasks. It exposes the compatibility API subset needed by an upstream ranking service, stores tasks in a local SQLite backlog, and sends review decisions back upstream.
+A dependency-light Python HTTP proxy and a Vue 3 UI for reviewing sentence-level text-tagging tasks. It exposes the compatibility API subset needed by an upstream ranking service, stores tasks in a local SQLite backlog, and sends review decisions back upstream. Local accounts use invite-only registration, Argon2id credentials, recovery passphrases, and 12-hour JWT cookie sessions.
 
-No frontend build step is required. `static/index.html` loads Vue and the shared UI logic directly.
+The frontend is built with Vite from `frontend/` into `static/`. Vue templates are precompiled; production CSP has no `unsafe-inline` or `unsafe-eval`.
 
 ### Components
 
 | Path | Purpose |
 | --- | --- |
-| `server.py` | HTTP server, static file serving, upstream proxy, API implementation |
+| `server.py` | Public default-deny server, internal service server, auth endpoints, upstream proxy, API implementation |
+| `auth.py` | Users, Argon2id credentials, sessions, invitations, rate limiting |
+| `auth_cli.py` | Admin CLI for users, roles, and invitations |
 | `backlog.py` | SQLite persistence, idempotent imports, pagination, tags, status updates |
-| `static/index.html` | Vue application and styling |
-| `static/logic.js` | Pure edit/windowing/tag-formatting helpers |
-| `static/logic.test.js` | Node test suite for `logic.js` |
+| `frontend/` | Vite + Vue SFC source (`App.vue`, `logic.js`, auth pages in `public/`) |
+| `static/` | Generated build output; do not edit by hand |
 | `tag_rules.json` | Configurable action-required tag types |
+| `.env.template` | Documented variables with placeholders; copy to `.env` |
 | `docker-compose.yml` | Proxy + ranker services, network, ports, volumes, healthchecks |
+| `test_auth.py` | Auth store and endpoint tests |
 | `test_backlog.py` | Repository tests |
 | `test_server.py` | HTTP/API/webhook tests |
 | `test_mock_data.py` | Mock-data compatibility tests |
@@ -101,12 +131,21 @@ Rules and invariants:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
+| `TEXT_TAGGER_ENV` | `dev` | Set `prod` for HTTPS/Secure cookies and required session secret |
+| `TEXT_TAGGER_SESSION_SECRET` | dev fallback only | HS256 session secret; required in `prod` |
+| `TEXT_TAGGER_SERVICE_API_KEY` | empty | Ranker-to-text-tagger service token |
+| `TEXT_TAGGER_SESSION_TTL_SECONDS` | `43200` | Absolute session lifetime (12 hours) |
+| `TEXT_TAGGER_INTERNAL_PORT` | `8081` | Internal health/service port |
+| `TEXT_TAGGER_COOKIE_SECURE` | `false` | Force Secure cookie outside `prod` |
+| `AUTH_DB` | `/app/auth.sqlite3`; image sets `/data/auth.sqlite3` | Auth SQLite path |
 | `BACKLOG_DB` | `/app/backlog.sqlite3`; image sets `/data/backlog.sqlite3` | Backlog SQLite path |
 | `PAGE_SIZE` | `5` | UI rows per page |
 | `PRELOAD_PAGES` | `2` | Pages held in the client window |
 | `TAG_RULES_FILE` | `tag_rules.json` next to `server.py` | Tag filtering config |
 | `TAG_COLOR_CONFIG_FILE` | `tag_color_config.json` next to `server.py` | Ordered tag color and priority config |
-| `RANKER_SERVER_URL` | `http://host.docker.internal:9090` | Upstream base URL; Compose sets `http://ranker-server:9090` |
+| `RANKER_SERVER_URL` | `http://host.docker.internal:9090` | Upstream base URL; Compose sets `http://host.docker.internal:9090` |
+| `MAX_BODY_BYTES` | `10485760` | General request-body limit |
+| `AUTH_BODY_BYTES` | `16384` | Auth request-body limit |
 
 `WINDOW_SIZE = PAGE_SIZE * PRELOAD_PAGES`.
 
@@ -116,17 +155,19 @@ All stored tags are sent to the ranker on approval except types listed in `drop_
 
 `tag_color_config.json` is an ordered list of `{"tag": "...", "color": "#rrggbb"}` entries. Order is display priority: the first matching tag on a word supplies the translucent background, and the rest stack as 1px underlines in that order. Auto-ranker tags are first so a ranker correction owns the background; legacy retained source tags remain visible as underlines. `hyphenised-auto-ranker` uses `#0d9488`. `proper-name-validated` and `proper-term-validated` use softer informational colors than their source tags. `deromanised-auto` uses muted violet `#8a7fb0` and stays below action tags. `new-word` is last with muted amber-gray `#8c7a5b`, so action/manual tags own the word background. The server exposes the list as `tag_colors` from `/api/ui-config` and falls back to the built-in v2 palette when the file is missing or invalid. The Guide footer renders this list as an ordered color legend, then appends any known tag types missing from the config with their normal fallback colors.
 
-The server binds to `127.0.0.1:8080` by default when run directly. The Docker image binds to `0.0.0.0:8080`.
+The public server binds to `127.0.0.1:8080` by default when run directly. The Docker image binds to `0.0.0.0:8080`; the internal server binds to `0.0.0.0:8081` inside the container. Never publish `8081` to the host.
 
 ### Docker Compose
 
 `docker-compose.yml` starts both services on the `gagauz-net` bridge network:
 
-- `text-tagger` — built from this repository, exposed on host port `8080`
-- `ranker-server` — published `0.4-Alpha` image, internal port `9090`
-- Named volumes: `text_tagger_data` for the backlog, `ranker_projects` for upstream project state
+- `text-tagger` — built from this repository, public host port `8080`, internal `8081` exposed only on `gagauz-net`
+- `ranker-server` — optional published `0.4-Alpha` image, internal port `9090`; not required by text-tagger
+- Named volumes: `text_tagger_data` for backlog + auth SQLite, `ranker_projects` for upstream project state
 
-The ranker reaches the proxy internally at `http://text-tagger:8080`, and the proxy reaches the ranker at `http://ranker-server:9090`. Only the UI port is published to the host. The ranker image is not exposed publicly.
+The ranker reaches the proxy internally at `http://text-tagger:8081` using `Authorization: Token <TEXT_TAGGER_SERVICE_API_KEY>`. The proxy reaches an external ranker at `http://host.docker.internal:9090`; it no longer depends on the optional Compose `ranker-server` service. Only the UI port is published to the host.
+
+`docker-compose.yml` reads secrets from `.env` via `env_file` and variable substitution. `.env` is git-ignored; `.env.template` is committed with placeholders. Never commit real secrets, SQLite files, or `.env`.
 
 `docker compose up --build` preserves the named volume across image rebuilds and container recreation. Do **not** use `docker compose down -v` unless you intend to delete the backlog and ranker project state.
 
@@ -138,26 +179,53 @@ docker compose down -v
 
 ### Manual Docker run
 
-If you build/run the image without Compose, mount a persistent volume at `/data` and keep `BACKLOG_DB=/data/backlog.sqlite3`:
+If you build/run the image without Compose, mount a persistent volume at `/data` and pass the `.env` file:
 
 ```bash
 docker build -t text-tagger .
 docker run -d --name text-tagger-container \
   -p 8080:8080 \
-  -v text-tagger-data:/data \
+  --env-file .env \
   -e BACKLOG_DB=/data/backlog.sqlite3 \
+  -e AUTH_DB=/data/auth.sqlite3 \
+  -v text-tagger-data:/data \
   text-tagger
 ```
 
-Rebuilding the image and recreating the container with the same `text-tagger-data` volume preserves the backlog. Running `docker run` without the volume stores `/data` in an anonymous container volume that is not reused when the container is recreated. `RUN.bat` uses the named-volume form above.
+Rebuilding the image and recreating the container with the same `text-tagger-data` volume preserves the backlog and accounts. Running `docker run` without the volume stores `/data` in an anonymous container volume that is not reused when the container is recreated. `RUN.bat` uses the named-volume form above.
 
 A different Compose project name or working directory also creates a different named volume. Keep using the same directory/project name when rebuilding with Compose.
 
 ### HTTP API
 
+Public pages and auth endpoints (no session required):
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/login` | Sign-in page only; no registration form |
+| `GET` | `/register?invite=<code>` | Invite-only account registration page |
+| `GET` | `/reset-password` | Recovery-passphrase password reset page |
+| `POST` | `/api/auth/login` | Set the 12-hour session cookie |
+| `POST` | `/api/auth/logout` | Revoke the current session and clear the cookie |
+| `POST` | `/api/auth/register` | Create an account from an invite code |
+| `POST` | `/api/auth/reset-password` | Reset password with recovery passphrase |
+
+Reset rules:
+
+- The new login password must differ from the current password.
+- A new recovery passphrase, when supplied, must differ from the current one.
+- Confirm fields are typo checks only; a successful reset updates only the
+  supplied credentials and revokes all sessions.
+- No email recovery; use the recovery passphrase.
+
+Everything below requires `VERIFIER` or `ADMIN` on the public port, except
+`GET /api/auth/me`, which any authenticated account may call. Internal port
+`8081` serves only `GET /health` and the service-key task-import routes.
+
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/` | Vue UI |
+| `GET` | `/api/auth/me` | Current session user |
 | `GET` | `/api/ui-config` | `page_size`, `preload_pages`, `window_size`, `tag_colors`, `action_required_tags` |
 | `GET` | `/api/jobs?offset=&limit=` | Window of job summaries |
 | `GET` | `/api/jobs?limit=0` | Metadata only: totals, pending position, latest ID |
@@ -166,7 +234,7 @@ A different Compose project name or working directory also creates a different n
 | `GET` | `/api/tag-types` | Unique tag types from all stored tasks |
 | `GET` | `/api/tasks?project=1` | Upstream-compatible task list |
 | `GET` | `/api/users/<id>` | Upstream-compatible user lookup |
-| `POST` | `/api/projects/<id>/import` | Import tasks; also accepts `/tasks` |
+| `POST` | `/api/projects/<id>/import` | Internal `8081` only: import tasks; also accepts `/tasks` |
 | `POST` | `/api/job/<id>/tags` | Replace explicit tags for a job |
 | `POST` | `/api/result` | Approve, persist final text/tags, send webhook |
 | `POST` | `/api/unapprove` | Notify upstream and return approved job to `queued` |
@@ -254,16 +322,19 @@ The proxy does not require the upstream service to understand tag metadata. Unsu
 - Keep upstream-facing request/response shapes compatible with the existing tests.
 - Do not infer tags from scores.
 - Preserve `source_word` through storage, edits, candidate application, and webhooks.
-- Run both test suites after changes:
+- Run all test suites after changes:
   ```bash
   python3 -m unittest discover -v
-  node static/logic.test.js
+  node frontend/src/logic.test.mjs
+  (cd frontend && npm run build)
   ```
-- There is no frontend build step; edit `static/index.html` and `static/logic.js` directly.
+- Edit frontend source in `frontend/`; never edit generated `static/` files by hand.
+- Never commit `.env`, SQLite files, or real secrets. Use `.env.template` for documentation and rotate any secret that reaches Git history.
 
 ### Known limitations
 
-- No authentication or authorization; intended for a trusted network.
+- The ranker requires and persists the full `author` object; older string-author
+  payloads are rejected.
 - Fixed project ID `1`.
 - Single SQLite store; not designed for multiple proxy instances sharing a backlog.
 - Polling is fixed at five seconds.
