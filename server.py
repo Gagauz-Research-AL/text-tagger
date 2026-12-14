@@ -52,10 +52,9 @@ def _load_dotenv():
 _load_dotenv()
 
 ROOT = Path(__file__).parent / "static"
-RANKER_SERVER_URL = os.environ.get(
-    "RANKER_SERVER_URL",
-    "http://host.docker.internal:9090",
-).rstrip("/")
+RANKER_SERVER_URL = os.environ.get("RANKER_SERVER_URL", "").strip().rstrip("/")
+if not RANKER_SERVER_URL:
+    raise RuntimeError("RANKER_SERVER_URL must be set in .env")
 PROJECT_ID = "1"
 PROJECT_ID_INT = int(PROJECT_ID)
 BACKLOG_DB = Path(os.environ.get("BACKLOG_DB", "/app/backlog.sqlite3"))
@@ -143,9 +142,9 @@ def load_tag_colors(path):
             colors.append({"tag": tag.strip(), "color": color})
         return colors
     except FileNotFoundError:
-        logger.warning("Tag color config not found: %s; using defaults", path)
+        logger.error("Tag color config not found: %s; using defaults", path)
     except Exception as e:
-        logger.warning("Invalid tag color config %s: %s; using defaults", path, e)
+        logger.error("Invalid tag color config %s: %s; using defaults", path, e)
     return [dict(entry) for entry in DEFAULT_TAG_COLORS]
 
 
@@ -164,10 +163,10 @@ def _positive_int_env(name, default):
     try:
         value = int(raw)
     except (TypeError, ValueError):
-        logger.warning("Invalid %s=%r; using default %d", name, raw, default)
+        logger.error("Invalid %s=%r; using default %d", name, raw, default)
         return default
     if value < 1:
-        logger.warning("Invalid %s=%r; using default %d", name, raw, default)
+        logger.error("Invalid %s=%r; using default %d", name, raw, default)
         return default
     return value
 
@@ -1007,7 +1006,11 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 job = repo.get_job(job_id)
 
-                code, resp = proxy_request("/webhook", "POST", build_webhook_payload(job, final_text, self.user), timeout=10)
+                code, resp = proxy_request(
+                    "/webhook", "POST",
+                    build_webhook_payload(job, final_text, self.user),
+                    timeout=10,
+                )
                 if 200 <= code < 300:
                     repo.update_status(job_id, "approved")
                     self._json(200, {"status": "saved", "id": job["id"]})
@@ -1047,10 +1050,11 @@ class Handler(BaseHTTPRequestHandler):
                         return
 
                     code, response = proxy_request(
-                        "/webhook", "POST", payload_builder(job, self.user), timeout=7,
+                        "/webhook", "POST",
+                        payload_builder(job, self.user), timeout=7,
                     )
                     if not (200 <= code < 300):
-                        logger.warning(
+                        logger.error(
                             "Ranker rejection webhook failed for job %s: %s %s",
                             job_id, code, response,
                         )
@@ -1085,11 +1089,12 @@ class Handler(BaseHTTPRequestHandler):
                         return
 
                     code, response = proxy_request(
-                        "/webhook", "POST", build_unapprove_payload(job, self.user),
+                        "/webhook", "POST",
+                        build_unapprove_payload(job, self.user),
                         timeout=7,
                     )
                     if not (200 <= code < 300):
-                        logger.warning(
+                        logger.error(
                             "Ranker unapprove webhook failed for job %s: %s %s",
                             job_id, code, response,
                         )
@@ -1119,7 +1124,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, {"status": "queued", "id": job_id})
                 return
 
-            logger.warning(f"Unhandled POST path: {path}")
+            logger.error(f"Unhandled POST path: {path}")
             self._json(404, {"error": "not found", "path": path})
         except Exception as e:
             logger.error(f"Error in do_POST: {e}")
@@ -1202,9 +1207,15 @@ def trigger_setup():
         if 200 <= code < 300:
             logger.info("Ranker server setup triggered successfully")
         else:
-            logger.error(f"Ranker server setup failed with status {code}: {response}")
+            logger.error(
+                "Ranker server setup unavailable (status %s); "
+                "continuing with local data: %s",
+                code, response,
+            )
     except Exception as e:
-        logger.error(f"Failed to trigger ranker_server setup: {e}")
+        logger.error(
+            "Ranker server setup unavailable; continuing with local data: %s", e,
+        )
 
 
 def serve_then_setup(httpd, setup=trigger_setup):

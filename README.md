@@ -11,7 +11,22 @@ cp .env.template .env
 # edit .env and replace both change-me secrets
 ```
 
-Run the proxy and ranking service together:
+Run the local stack from each repository:
+
+```bat
+REM terminal 1 (corpus repository)
+ranker_server\build_utils\RUN.bat
+
+REM terminal 2 (this repository)
+RUN.bat
+```
+
+`RUN.bat` starts each container separately. The ranker publishes `9090` on the
+host; text-tagger publishes `8080` and `8081`. text-tagger reaches the ranker at
+`http://host.docker.internal:9090`, and the ranker reaches text-tagger at
+`http://host.docker.internal:8081`. The services are independent: text-tagger
+starts and serves stored work even if the ranker is absent. Compose remains
+available as a deployment reference:
 
 ```bash
 docker compose up --build
@@ -74,7 +89,7 @@ The frontend is built with Vite from `frontend/` into `static/`. Vue templates a
 | `static/` | Generated build output; do not edit by hand |
 | `tag_rules.json` | Configurable action-required tag types |
 | `.env.template` | Documented variables with placeholders; copy to `.env` |
-| `docker-compose.yml` | Proxy + ranker services, network, ports, volumes, healthchecks |
+| `docker-compose.yml` | text-tagger service, shared network, volume, healthcheck, optional Label Studio block |
 | `test_auth.py` | Auth store and endpoint tests |
 | `test_backlog.py` | Repository tests |
 | `test_server.py` | HTTP/API/webhook tests |
@@ -143,11 +158,15 @@ Rules and invariants:
 | `PRELOAD_PAGES` | `2` | Pages held in the client window |
 | `TAG_RULES_FILE` | `tag_rules.json` next to `server.py` | Tag filtering config |
 | `TAG_COLOR_CONFIG_FILE` | `tag_color_config.json` next to `server.py` | Ordered tag color and priority config |
-| `RANKER_SERVER_URL` | `http://host.docker.internal:9090` | Upstream base URL; Compose sets `http://host.docker.internal:9090` |
+| `RANKER_SERVER_URL` | required | Upstream ranker base URL from inside the container; no default |
 | `MAX_BODY_BYTES` | `10485760` | General request-body limit |
 | `AUTH_BODY_BYTES` | `16384` | Auth request-body limit |
 
 `WINDOW_SIZE = PAGE_SIZE * PRELOAD_PAGES`.
+
+`RANKER_SERVER_URL` is required and has no fallback. `RUN.bat` and `.env`
+supply `http://host.docker.internal:9090`; when running `server.py` directly on
+the host, set it to a host-reachable ranker URL before startup.
 
 `tag_rules.json` is required and is loaded at startup. It must contain both `action_required` and `drop_on_send`, each as a list of non-empty strings. The server exits if the file is missing, invalid, or either key is absent or malformed; there are no built-in fallbacks. `action_required` lists the case-insensitive tag types counted by “Tags left”. Only configured types count; all other tags, including future manually added types, are optional. An action tag fully covered by an auto-ranker tag is retained for legacy display but does not count as pending; newly dispatched ranker resolutions replace the source action group. The server exposes the action list as `action_required_tags` from `/api/ui-config`.
 
@@ -159,19 +178,30 @@ The public server binds to `127.0.0.1:8080` by default when run directly. The Do
 
 ### Docker Compose
 
-`docker-compose.yml` starts both services on the `gagauz-net` bridge network:
+Create the shared network first:
 
-- `text-tagger` — built from this repository, public host port `8080`, internal `8081` exposed only on `gagauz-net`
-- `ranker-server` — optional published `0.4-Alpha` image, internal port `9090`; not required by text-tagger
-- Named volumes: `text_tagger_data` for backlog + auth SQLite, `ranker_projects` for upstream project state
+```bash
+docker network create gagauz-net
+```
 
-The ranker reaches the proxy internally at `http://text-tagger:8081` using `Authorization: Token <TEXT_TAGGER_SERVICE_API_KEY>`. The proxy reaches an external ranker at `http://host.docker.internal:9090`; it no longer depends on the optional Compose `ranker-server` service. Only the UI port is published to the host.
+`docker-compose.yml` then starts text-tagger on that external network:
+
+- `text-tagger` — built from this repository, host ports `8080` and `8081`
+- Named volume `text-tagger-data` for backlog + auth SQLite
+- Commented Label Studio block; it uses host port `8080`, so it is mutually
+  exclusive with the built-in text-tagger UI
+
+The ranker is started separately from the corpus repository with
+`ranker_server/build_utils/RUN.bat`. With that launcher, the ranker reaches the
+proxy at `http://host.docker.internal:8081` using
+`Authorization: Token <TEXT_TAGGER_SERVICE_API_KEY>`, and the proxy reaches the
+ranker at `http://host.docker.internal:9090`.
 
 `docker-compose.yml` reads secrets from `.env` via `env_file` and variable substitution. `.env` is git-ignored; `.env.template` is committed with placeholders. Never commit real secrets, SQLite files, or `.env`.
 
 `docker compose up --build` preserves the named volume across image rebuilds and container recreation. Do **not** use `docker compose down -v` unless you intend to delete the backlog and ranker project state.
 
-To reset both services and their stored data intentionally:
+To reset text-tagger and its stored data intentionally:
 
 ```bash
 docker compose down -v
@@ -183,14 +213,17 @@ If you build/run the image without Compose, mount a persistent volume at `/data`
 
 ```bash
 docker build -t text-tagger .
-docker run -d --name text-tagger-container \
-  -p 8080:8080 \
+docker run -d --name text-tagger \
+  -p 8080:8080 -p 8081:8081 \
   --env-file .env \
   -e BACKLOG_DB=/data/backlog.sqlite3 \
   -e AUTH_DB=/data/auth.sqlite3 \
+  -e RANKER_SERVER_URL=http://host.docker.internal:9090 \
   -v text-tagger-data:/data \
   text-tagger
 ```
+
+`RUN.bat` performs the same network/container/volume setup.
 
 Rebuilding the image and recreating the container with the same `text-tagger-data` volume preserves the backlog and accounts. Running `docker run` without the volume stores `/data` in an anonymous container volume that is not reused when the container is recreated. `RUN.bat` uses the named-volume form above.
 

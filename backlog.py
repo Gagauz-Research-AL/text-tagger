@@ -396,7 +396,7 @@ class SqliteBacklogRepository:
                 for item in tasks:
                     if not isinstance(item, dict) or not isinstance(item.get("data"), dict):
                         skipped += 1
-                        logger.warning("Skipping import item without a data object")
+                        logger.error("Skipping import item without a data object")
                         continue
 
                     data = item["data"]
@@ -459,7 +459,7 @@ class SqliteBacklogRepository:
         for task in created_tasks:
             _log_review("imported", task)
         if skipped:
-            logger.warning("Import skipped %d malformed item(s)", skipped)
+            logger.error("Import skipped %d malformed item(s)", skipped)
         logger.info(
             "Import created=%d duplicates=%d skipped=%d predictions=%d",
             created,

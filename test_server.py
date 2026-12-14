@@ -9,6 +9,8 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
+os.environ.setdefault("RANKER_SERVER_URL", "http://ranker.test:9090")
+
 import server
 from auth import ROLE_VERIFIER, AuthStore
 from backlog import SqliteBacklogRepository
@@ -179,12 +181,12 @@ class ServerEndpointsTest(unittest.TestCase):
 
     def test_load_tag_colors_falls_back_on_missing_or_invalid_file(self):
         missing = Path(self.tmp.name) / "missing.json"
-        with self.assertLogs("proxy", level="WARNING"):
+        with self.assertLogs("proxy", level="ERROR"):
             self.assertEqual(server.load_tag_colors(missing), server.DEFAULT_TAG_COLORS)
 
         invalid = Path(self.tmp.name) / "invalid.json"
         invalid.write_text(json.dumps([{"tag": "bad", "color": "red"}]), encoding="utf-8")
-        with self.assertLogs("proxy", level="WARNING"):
+        with self.assertLogs("proxy", level="ERROR"):
             self.assertEqual(server.load_tag_colors(invalid), server.DEFAULT_TAG_COLORS)
 
     def test_positive_int_env_accepts_overrides_and_rejects_invalid_values(self):
@@ -194,7 +196,7 @@ class ServerEndpointsTest(unittest.TestCase):
         for invalid in ("0", "-1", "abc", ""):
             with self.subTest(value=invalid):
                 with patch.dict(os.environ, {"PAGE_SIZE": invalid}):
-                    with self.assertLogs("proxy", level="WARNING"):
+                    with self.assertLogs("proxy", level="ERROR"):
                         self.assertEqual(server._positive_int_env("PAGE_SIZE", 5), 5)
 
     def test_import_batches_are_returned_in_fifo_order(self):

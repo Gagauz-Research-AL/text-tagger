@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import threading
 import time
@@ -7,6 +8,8 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+
+os.environ.setdefault("RANKER_SERVER_URL", "http://ranker.test:9090")
 
 import auth
 import server

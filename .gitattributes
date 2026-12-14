@@ -1,0 +1,2 @@
+# Keep text files LF on every OS; this repo uses LF for all text.
+* text=auto eol=lf
