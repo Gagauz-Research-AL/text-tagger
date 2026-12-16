@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import re
 import secrets
@@ -536,3 +537,36 @@ class RateLimiter:
             values.append(now)
             self.entries[key] = values
             return True
+
+
+class CooldownLimiter:
+    def __init__(
+        self,
+        limit: int = 2,
+        window_seconds: int = 20,
+        cooldown_seconds: int = 60,
+        clock=time.monotonic,
+    ):
+        self.limit = int(limit)
+        self.window_seconds = int(window_seconds)
+        self.cooldown_seconds = int(cooldown_seconds)
+        self._clock = clock
+        self.lock = threading.Lock()
+        self.entries: list[float] = []
+        self.cooldown_until = 0.0
+
+    def allow(self) -> tuple[bool, int]:
+        now = self._clock()
+        with self.lock:
+            if now < self.cooldown_until:
+                return False, max(1, math.ceil(self.cooldown_until - now))
+
+            cutoff = now - self.window_seconds
+            self.entries = [value for value in self.entries if value > cutoff]
+            if len(self.entries) >= self.limit:
+                self.cooldown_until = now + self.cooldown_seconds
+                self.entries.clear()
+                return False, self.cooldown_seconds
+
+            self.entries.append(now)
+            return True, 0

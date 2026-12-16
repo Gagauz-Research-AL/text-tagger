@@ -19,6 +19,7 @@ from auth import (
     ROLE_NONE,
     ROLE_VERIFIER,
     AuthStore,
+    CooldownLimiter,
     RateLimiter,
 )
 from backlog import SqliteBacklogRepository, is_valid_score, log_review_failure, tag_types, tags_action_count, task_tags, task_text, utc_now
@@ -182,7 +183,6 @@ TEXT_TAGGER_ENV = os.environ.get("TEXT_TAGGER_ENV", "dev").strip().lower()
 COOKIE_SECURE = TEXT_TAGGER_ENV == "prod" or _bool_env("TEXT_TAGGER_COOKIE_SECURE")
 COOKIE_NAME = "__Host-txta_session" if COOKIE_SECURE else "txta_session"
 SESSION_TTL_SECONDS = _positive_int_env("TEXT_TAGGER_SESSION_TTL_SECONDS", 12 * 60 * 60)
-INTERNAL_PORT = _positive_int_env("TEXT_TAGGER_INTERNAL_PORT", 8081)
 SERVICE_API_KEY = os.environ.get("TEXT_TAGGER_SERVICE_API_KEY", "")
 AUTH_DB = Path(os.environ.get("AUTH_DB", "/app/auth.sqlite3"))
 MAX_BODY_BYTES = _positive_int_env("MAX_BODY_BYTES", 10 * 1024 * 1024)
@@ -215,6 +215,7 @@ logger.info("Auth database: %s", AUTH_DB)
 login_limiter = RateLimiter(10, 300)
 register_limiter = RateLimiter(5, 3600)
 reset_limiter = RateLimiter(5, 3600)
+service_import_limiter = CooldownLimiter(2, 20, 60)
 
 PUBLIC_GET_EXACT = frozenset({"/login", "/register", "/reset-password"})
 PUBLIC_GET_PREFIXES = ("/static/",)
@@ -600,6 +601,19 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("Sec-Fetch-Site", "").lower() == "cross-site":
                 self._json(403, {"error": "cross-site request rejected"})
                 return False
+            if is_service_import_path(path):
+                allowed, retry_after = service_import_limiter.allow()
+                if not allowed:
+                    self._json(
+                        429,
+                        {"error": "service import rate limit exceeded"},
+                        headers={"Retry-After": str(retry_after)},
+                    )
+                    return False
+                if not service_auth_ok(self):
+                    self._json(401, {"error": "service authentication required"})
+                    return False
+                return True
         if self._is_public(method, path):
             return True
         user = current_user(self)
@@ -623,7 +637,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0].rstrip("/") or "/"
         if path == "/health":
-            self._send(404, "not found")
+            self._json(200, {"status": "ok"})
             return
         if not self._authorize("GET", path):
             return
@@ -797,6 +811,9 @@ class Handler(BaseHTTPRequestHandler):
             except json.JSONDecodeError:
                 self._json(400, {"error": "invalid JSON"})
                 return
+            if is_service_import_path(path):
+                self._handle_task_import(path, raw)
+                return
             if not isinstance(raw, dict):
                 self._json(400, {"error": "JSON body must be an object"})
                 return
@@ -954,10 +971,6 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             parts = path.strip("/").split("/")
-            if is_service_import_path(path):
-                self._json(404, {"error": "not found"})
-                return
-
             if len(parts) == 4 and parts[0] == "api" and parts[1] == "job" and parts[3] == "tags":
                 tags = raw.get("tags") if isinstance(raw, dict) else None
                 if not isinstance(tags, list):
@@ -1162,44 +1175,6 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-class InternalHandler(Handler):
-    def _require_service(self):
-        if not service_auth_ok(self):
-            self._json(401, {"error": "service authentication required"})
-            return False
-        return True
-
-    def do_GET(self):
-        path = self.path.split("?", 1)[0].rstrip("/") or "/"
-        if path == "/health":
-            self._json(200, {"status": "ok"})
-            return
-        self._json(404, {"error": "not found"})
-
-    def do_POST(self):
-        try:
-            path = self.path.split("?", 1)[0].rstrip("/")
-            if not self._require_service():
-                return
-            if not is_service_import_path(path):
-                self._json(404, {"error": "not found"})
-                return
-            length = int(self.headers.get("Content-Length", 0) or 0)
-            if length > MAX_BODY_BYTES:
-                self._json(413, {"error": "request body too large"})
-                return
-            raw_data = self.rfile.read(length) if length else b""
-            try:
-                raw = json.loads(raw_data) if raw_data else {}
-            except json.JSONDecodeError:
-                self._json(400, {"error": "invalid JSON"})
-                return
-            self._handle_task_import(path, raw)
-        except Exception as e:
-            logger.error(f"Error in internal do_POST: {e}")
-            self._json(500, {"error": str(e)})
-
-
 def trigger_setup():
     try:
         logger.info(f"Triggering ranker_server setup for project {PROJECT_ID}...")
@@ -1230,20 +1205,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1", help="bind address")
     parser.add_argument("--port", type=int, default=8080)
-    parser.add_argument("--internal-port", type=int, default=INTERNAL_PORT)
     args = parser.parse_args()
     public_server = ThreadingHTTPServer((args.host, args.port), Handler)
-    internal_server = ThreadingHTTPServer((args.host, args.internal_port), InternalHandler)
 
     print(
         f"text-tagger UI on http://{args.host}:{args.port} "
-        f"(internal {args.host}:{args.internal_port}, proxying to {RANKER_SERVER_URL})",
+        f"(proxying to {RANKER_SERVER_URL})",
         flush=True,
     )
-    internal_thread = threading.Thread(
-        target=internal_server.serve_forever, daemon=True,
-    )
-    internal_thread.start()
     thread = serve_then_setup(public_server)
     try:
         thread.join()
@@ -1252,8 +1221,6 @@ def main():
     finally:
         public_server.shutdown()
         public_server.server_close()
-        internal_server.shutdown()
-        internal_server.server_close()
 
 
 if __name__ == "__main__":

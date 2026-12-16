@@ -18,9 +18,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY tagger.py mock_data.py server.py backlog.py auth.py auth_cli.py tag_rules.json tag_color_config.json ./
 COPY --from=frontend /app/static/ static/
 
-ENV BACKLOG_DB=/data/backlog.sqlite3
-ENV AUTH_DB=/data/auth.sqlite3
+ENV BACKLOG_DB=${BACKLOG_DB}
+ENV AUTH_DB=${AUTH_DB}
 VOLUME ["/data"]
 
-EXPOSE 8080 8081
+EXPOSE 8080
 CMD ["python3", "server.py", "--host", "0.0.0.0", "--port", "8080"]

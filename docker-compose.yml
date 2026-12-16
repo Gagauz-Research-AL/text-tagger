@@ -9,14 +9,13 @@ services:
       - .env
     ports:
       - "8080:8080"
-      - "8081:8081"
     volumes:
       - text_tagger_data:/data
     environment:
       - TEXT_TAGGER_ENV=${TEXT_TAGGER_ENV:-dev}
       - BACKLOG_DB=/data/backlog.sqlite3
       - AUTH_DB=/data/auth.sqlite3
-      - RANKER_SERVER_URL=http://host.docker.internal:9090
+      - RANKER_SERVER_URL=http://host.docker.internal:8081
       - PAGE_SIZE=5
       - PRELOAD_PAGES=10
     healthcheck:
@@ -24,7 +23,7 @@ services:
         - CMD
         - curl
         - -fsS
-        - http://127.0.0.1:8081/health
+        - http://127.0.0.1:8080/health
       interval: 10s
       timeout: 5s
       retries: 12

@@ -9,7 +9,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-os.environ.setdefault("RANKER_SERVER_URL", "http://ranker.test:9090")
+os.environ.setdefault("RANKER_SERVER_URL", "http://ranker.test:8081")
 
 import server
 from auth import ROLE_VERIFIER, AuthStore
@@ -44,22 +44,12 @@ class ServerEndpointsTest(unittest.TestCase):
         cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
         cls.thread.start()
         cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
-        cls.internal_httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.InternalHandler)
-        cls.internal_thread = threading.Thread(
-            target=cls.internal_httpd.serve_forever, daemon=True,
-        )
-        cls.internal_thread.start()
-        cls.internal_base = f"http://127.0.0.1:{cls.internal_httpd.server_address[1]}"
 
     @classmethod
     def tearDownClass(cls):
-        for httpd, thread in (
-            (cls.httpd, cls.thread),
-            (cls.internal_httpd, cls.internal_thread),
-        ):
-            httpd.shutdown()
-            httpd.server_close()
-            thread.join(timeout=2)
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        cls.thread.join(timeout=2)
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -69,6 +59,7 @@ class ServerEndpointsTest(unittest.TestCase):
         server.login_limiter = server.RateLimiter(10, 300)
         server.register_limiter = server.RateLimiter(5, 3600)
         server.reset_limiter = server.RateLimiter(5, 3600)
+        server.service_import_limiter = server.CooldownLimiter(1000, 20, 60)
         self.user = server.auth.create_user(
             "tester",
             "correct-horse-battery",
@@ -92,18 +83,16 @@ class ServerEndpointsTest(unittest.TestCase):
         data = None
         if payload is not None:
             data = json.dumps(payload).encode()
-        base = self.base
-        if method == "POST" and server.is_service_import_path(
+        service_import = method == "POST" and server.is_service_import_path(
             path.split("?", 1)[0].rstrip("/"),
-        ):
-            base = self.internal_base
-        req = urllib.request.Request(base + path, data=data, method=method)
+        )
+        req = urllib.request.Request(self.base + path, data=data, method=method)
         if data is not None:
             req.add_header("Content-Type", "application/json")
-        if authenticated and base == self.base:
-            req.add_header("Cookie", f"{server.COOKIE_NAME}={self.token}")
-        if base == self.internal_base:
+        if service_import:
             req.add_header("Authorization", f"Token {server.SERVICE_API_KEY}")
+        elif authenticated:
+            req.add_header("Cookie", f"{server.COOKIE_NAME}={self.token}")
         try:
             with urllib.request.urlopen(req, timeout=5) as response:
                 raw = response.read().decode()
@@ -119,6 +108,12 @@ class ServerEndpointsTest(unittest.TestCase):
             except json.JSONDecodeError:
                 body = raw
             return e.code, body, e.headers
+
+    def test_health_is_public_on_8080(self):
+        status, body = self.request("GET", "/health", authenticated=False)
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"status": "ok"})
 
     def test_ui_config_endpoint_returns_pagination_settings(self):
         status, body = self.request("GET", "/api/ui-config")

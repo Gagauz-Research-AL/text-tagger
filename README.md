@@ -21,10 +21,11 @@ REM terminal 2 (this repository)
 RUN.bat
 ```
 
-`RUN.bat` starts each container separately. The ranker publishes `9090` on the
-host; text-tagger publishes `8080` and `8081`. text-tagger reaches the ranker at
-`http://host.docker.internal:9090`, and the ranker reaches text-tagger at
-`http://host.docker.internal:8081`. The services are independent: text-tagger
+`RUN.bat` starts each container separately. The ranker publishes host `8081`
+mapped to container `8080`; text-tagger publishes host `8080` mapped to
+container `8080`. text-tagger reaches the ranker at
+`http://host.docker.internal:8081`, and the ranker reaches text-tagger at
+`http://host.docker.internal:8080`. The services are independent: text-tagger
 starts and serves stored work even if the ranker is absent. Compose remains
 available as a deployment reference:
 
@@ -55,9 +56,9 @@ python3 auth_cli.py create-user alice --role ADMIN
 python3 server.py --host 127.0.0.1 --port 8080
 ```
 
-The public UI/API listens on `8080`; the internal health and ranker service
-port `8081` listens on the same bind address and must not be published to the
-host. Authentication pages are `/login` and `/reset-password`.
+The UI/API and `/health` listen on `8080`. The ranker service-import routes use
+the same port with `Authorization: Token <TEXT_TAGGER_SERVICE_API_KEY>`.
+Authentication pages are `/login` and `/reset-password`.
 
 Tests:
 
@@ -81,7 +82,7 @@ The frontend is built with Vite from `frontend/` into `static/`. Vue templates a
 
 | Path | Purpose |
 | --- | --- |
-| `server.py` | Public default-deny server, internal service server, auth endpoints, upstream proxy, API implementation |
+| `server.py` | Public server, service-key import routes, auth endpoints, upstream proxy, API implementation |
 | `auth.py` | Users, Argon2id credentials, sessions, invitations, rate limiting |
 | `auth_cli.py` | Admin CLI for users, roles, and invitations |
 | `backlog.py` | SQLite persistence, idempotent imports, pagination, tags, status updates |
@@ -150,7 +151,6 @@ Rules and invariants:
 | `TEXT_TAGGER_SESSION_SECRET` | dev fallback only | HS256 session secret; required in `prod` |
 | `TEXT_TAGGER_SERVICE_API_KEY` | empty | Ranker-to-text-tagger service token |
 | `TEXT_TAGGER_SESSION_TTL_SECONDS` | `43200` | Absolute session lifetime (12 hours) |
-| `TEXT_TAGGER_INTERNAL_PORT` | `8081` | Internal health/service port |
 | `TEXT_TAGGER_COOKIE_SECURE` | `false` | Force Secure cookie outside `prod` |
 | `AUTH_DB` | `/app/auth.sqlite3`; image sets `/data/auth.sqlite3` | Auth SQLite path |
 | `BACKLOG_DB` | `/app/backlog.sqlite3`; image sets `/data/backlog.sqlite3` | Backlog SQLite path |
@@ -165,7 +165,7 @@ Rules and invariants:
 `WINDOW_SIZE = PAGE_SIZE * PRELOAD_PAGES`.
 
 `RANKER_SERVER_URL` is required and has no fallback. `RUN.bat` and `.env`
-supply `http://host.docker.internal:9090`; when running `server.py` directly on
+supply `http://host.docker.internal:8081`; when running `server.py` directly on
 the host, set it to a host-reachable ranker URL before startup.
 
 `tag_rules.json` is required and is loaded at startup. It must contain both `action_required` and `drop_on_send`, each as a list of non-empty strings. The server exits if the file is missing, invalid, or either key is absent or malformed; there are no built-in fallbacks. `action_required` lists the case-insensitive tag types counted by “Tags left”. Only configured types count; all other tags, including future manually added types, are optional. An action tag fully covered by an auto-ranker tag is retained for legacy display but does not count as pending; newly dispatched ranker resolutions replace the source action group. The server exposes the action list as `action_required_tags` from `/api/ui-config`.
@@ -174,7 +174,7 @@ All stored tags are sent to the ranker on approval except types listed in `drop_
 
 `tag_color_config.json` is an ordered list of `{"tag": "...", "color": "#rrggbb"}` entries. Order is display priority: the first matching tag on a word supplies the translucent background, and the rest stack as 1px underlines in that order. Auto-ranker tags are first so a ranker correction owns the background; legacy retained source tags remain visible as underlines. `hyphenised-auto-ranker` uses `#0d9488`. `proper-name-validated` and `proper-term-validated` use softer informational colors than their source tags. `deromanised-auto` uses muted violet `#8a7fb0` and stays below action tags. `new-word` is last with muted amber-gray `#8c7a5b`, so action/manual tags own the word background. The server exposes the list as `tag_colors` from `/api/ui-config` and falls back to the built-in v2 palette when the file is missing or invalid. The Guide footer renders this list as an ordered color legend, then appends any known tag types missing from the config with their normal fallback colors.
 
-The public server binds to `127.0.0.1:8080` by default when run directly. The Docker image binds to `0.0.0.0:8080`; the internal server binds to `0.0.0.0:8081` inside the container. Never publish `8081` to the host.
+The public server binds to `127.0.0.1:8080` by default when run directly. The Docker image binds to `0.0.0.0:8080` and publishes only that port. `/health` and the service-import routes are served on the same port.
 
 ### Docker Compose
 
@@ -186,16 +186,16 @@ docker network create gagauz-net
 
 `docker-compose.yml` then starts text-tagger on that external network:
 
-- `text-tagger` — built from this repository, host ports `8080` and `8081`
+- `text-tagger` — built from this repository, host port `8080`
 - Named volume `text-tagger-data` for backlog + auth SQLite
 - Commented Label Studio block; it uses host port `8080`, so it is mutually
   exclusive with the built-in text-tagger UI
 
 The ranker is started separately from the corpus repository with
 `ranker_server/build_utils/RUN.bat`. With that launcher, the ranker reaches the
-proxy at `http://host.docker.internal:8081` using
+proxy at `http://host.docker.internal:8080` using
 `Authorization: Token <TEXT_TAGGER_SERVICE_API_KEY>`, and the proxy reaches the
-ranker at `http://host.docker.internal:9090`.
+ranker at `http://host.docker.internal:8081`.
 
 `docker-compose.yml` reads secrets from `.env` via `env_file` and variable substitution. `.env` is git-ignored; `.env.template` is committed with placeholders. Never commit real secrets, SQLite files, or `.env`.
 
@@ -214,11 +214,11 @@ If you build/run the image without Compose, mount a persistent volume at `/data`
 ```bash
 docker build -t text-tagger .
 docker run -d --name text-tagger \
-  -p 8080:8080 -p 8081:8081 \
+  -p 8080:8080 \
   --env-file .env \
   -e BACKLOG_DB=/data/backlog.sqlite3 \
   -e AUTH_DB=/data/auth.sqlite3 \
-  -e RANKER_SERVER_URL=http://host.docker.internal:9090 \
+  -e RANKER_SERVER_URL=http://host.docker.internal:8081 \
   -v text-tagger-data:/data \
   text-tagger
 ```
@@ -231,10 +231,11 @@ A different Compose project name or working directory also creates a different n
 
 ### HTTP API
 
-Public pages and auth endpoints (no session required):
+Public pages, health, and auth endpoints (no session required):
 
 | Method | Path | Purpose |
 | --- | --- | --- |
+| `GET` | `/health` | Unauthenticated health check |
 | `GET` | `/login` | Sign-in page only; no registration form |
 | `GET` | `/register?invite=<code>` | Invite-only account registration page |
 | `GET` | `/reset-password` | Recovery-passphrase password reset page |
@@ -251,9 +252,17 @@ Reset rules:
   supplied credentials and revokes all sessions.
 - No email recovery; use the recovery passphrase.
 
-Everything below requires `VERIFIER` or `ADMIN` on the public port, except
-`GET /api/auth/me`, which any authenticated account may call. Internal port
-`8081` serves only `GET /health` and the service-key task-import routes.
+Everything below requires `VERIFIER` or `ADMIN`, except `GET /api/auth/me`,
+which any authenticated account may call, and the service-key task-import
+routes. Service imports accept `Authorization: Token
+<TEXT_TAGGER_SERVICE_API_KEY>` only on `/api/projects/<id>/import` and
+`/api/projects/<id>/tasks`; the key is rejected everywhere else.
+
+The service-import routes are protected by one process-global cooldown limiter:
+the first 2 requests in a rolling 20-second window pass, a 3rd request returns
+`429` and starts a 60-second cooldown, and `Retry-After` reports the remaining
+seconds. Cloud Run must keep `max-instances=1` because the limiter is
+process-local and resets on restart.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -267,7 +276,7 @@ Everything below requires `VERIFIER` or `ADMIN` on the public port, except
 | `GET` | `/api/tag-types` | Unique tag types from all stored tasks |
 | `GET` | `/api/tasks?project=1` | Upstream-compatible task list |
 | `GET` | `/api/users/<id>` | Upstream-compatible user lookup |
-| `POST` | `/api/projects/<id>/import` | Internal `8081` only: import tasks; also accepts `/tasks` |
+| `POST` | `/api/projects/<id>/import` | Service-key import tasks on `8080`; also accepts `/tasks` |
 | `POST` | `/api/job/<id>/tags` | Replace explicit tags for a job |
 | `POST` | `/api/result` | Approve, persist final text/tags, send webhook |
 | `POST` | `/api/unapprove` | Notify upstream and return approved job to `queued` |

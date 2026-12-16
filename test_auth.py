@@ -9,11 +9,17 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-os.environ.setdefault("RANKER_SERVER_URL", "http://ranker.test:9090")
+os.environ.setdefault("RANKER_SERVER_URL", "http://ranker.test:8081")
 
 import auth
 import server
-from auth import ROLE_ADMIN, ROLE_NONE, ROLE_VERIFIER, AuthStore
+from auth import (
+    ROLE_ADMIN,
+    ROLE_NONE,
+    ROLE_VERIFIER,
+    AuthStore,
+    CooldownLimiter,
+)
 from backlog import SqliteBacklogRepository
 
 
@@ -138,6 +144,51 @@ class AuthStoreTest(unittest.TestCase):
         self.assertIsNone(self.store.authenticate("alice", "new-correct-horse-battery"))
 
 
+class FakeClock:
+    def __init__(self, value=1000.0):
+        self.value = value
+
+    def __call__(self):
+        return self.value
+
+    def advance(self, seconds):
+        self.value += seconds
+
+
+class CooldownLimiterTest(unittest.TestCase):
+    def setUp(self):
+        self.clock = FakeClock()
+        self.limiter = CooldownLimiter(2, 20, 60, clock=self.clock)
+
+    def test_first_two_requests_pass_and_third_starts_cooldown(self):
+        self.assertEqual(self.limiter.allow(), (True, 0))
+        self.assertEqual(self.limiter.allow(), (True, 0))
+        self.assertEqual(self.limiter.allow(), (False, 60))
+        self.assertEqual(self.limiter.allow(), (False, 60))
+
+    def test_cooldown_expires_and_allows_a_fresh_window(self):
+        self.assertTrue(self.limiter.allow()[0])
+        self.assertTrue(self.limiter.allow()[0])
+        self.assertEqual(self.limiter.allow(), (False, 60))
+
+        self.clock.advance(59)
+        self.assertEqual(self.limiter.allow(), (False, 1))
+
+        self.clock.advance(1)
+        self.assertEqual(self.limiter.allow(), (True, 0))
+        self.assertEqual(self.limiter.allow(), (True, 0))
+        self.assertEqual(self.limiter.allow(), (False, 60))
+
+    def test_rolling_window_expires_older_requests(self):
+        self.clock.value = 0
+        self.assertEqual(self.limiter.allow(), (True, 0))
+        self.clock.advance(19)
+        self.assertEqual(self.limiter.allow(), (True, 0))
+        self.clock.advance(2)
+        self.assertEqual(self.limiter.allow(), (True, 0))
+        self.assertEqual(self.limiter.allow(), (False, 60))
+
+
 class AuthServerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -146,22 +197,12 @@ class AuthServerTest(unittest.TestCase):
         cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
         cls.thread.start()
         cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
-        cls.internal_httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.InternalHandler)
-        cls.internal_thread = threading.Thread(
-            target=cls.internal_httpd.serve_forever, daemon=True,
-        )
-        cls.internal_thread.start()
-        cls.internal_base = f"http://127.0.0.1:{cls.internal_httpd.server_address[1]}"
 
     @classmethod
     def tearDownClass(cls):
-        for httpd, thread in (
-            (cls.httpd, cls.thread),
-            (cls.internal_httpd, cls.internal_thread),
-        ):
-            httpd.shutdown()
-            httpd.server_close()
-            thread.join(timeout=2)
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        cls.thread.join(timeout=2)
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -170,6 +211,7 @@ class AuthServerTest(unittest.TestCase):
         server.login_limiter = server.RateLimiter(10, 300)
         server.register_limiter = server.RateLimiter(5, 3600)
         server.reset_limiter = server.RateLimiter(5, 3600)
+        server.service_import_limiter = server.CooldownLimiter(2, 20, 60)
         self.user = server.auth.create_user(
             "alice", "correct-horse-battery", "correct recovery passphrase",
             ROLE_VERIFIER,
@@ -349,8 +391,8 @@ class AuthServerTest(unittest.TestCase):
         self.assertNotIn("unsafe-inline", csp)
         self.assertNotIn("unsafe-eval", csp)
 
-    def test_internal_health_and_service_import(self):
-        req = urllib.request.Request(self.internal_base + "/health")
+    def test_health_and_service_import_on_public_8080(self):
+        req = urllib.request.Request(self.base + "/health")
         with urllib.request.urlopen(req, timeout=5) as response:
             self.assertEqual(response.getcode(), 200)
             self.assertEqual(json.loads(response.read()), {"status": "ok"})
@@ -358,7 +400,7 @@ class AuthServerTest(unittest.TestCase):
         task = {"data": {"raw_text": "Hello", "file_name": "a.txt"}}
         data = json.dumps([task]).encode()
         req = urllib.request.Request(
-            self.internal_base + "/api/projects/1/import", data=data, method="POST",
+            self.base + "/api/projects/1/import", data=data, method="POST",
         )
         req.add_header("Content-Type", "application/json")
         try:
@@ -368,7 +410,7 @@ class AuthServerTest(unittest.TestCase):
             self.assertEqual(error.code, 401)
 
         req = urllib.request.Request(
-            self.internal_base + "/api/projects/1/import", data=data, method="POST",
+            self.base + "/api/projects/1/import", data=data, method="POST",
         )
         req.add_header("Content-Type", "application/json")
         req.add_header("Authorization", f"Token {server.SERVICE_API_KEY}")
@@ -376,8 +418,33 @@ class AuthServerTest(unittest.TestCase):
             self.assertEqual(response.getcode(), 201)
             self.assertEqual(json.loads(response.read())["task_count"], 1)
 
-    def test_public_port_rejects_service_import(self):
+    def test_service_key_rejected_on_normal_ui_endpoint(self):
+        data = json.dumps({"id": 1, "text": "Edited"}).encode()
+        req = urllib.request.Request(
+            self.base + "/api/result", data=data, method="POST",
+        )
+        req.add_header("Content-Type", "application/json")
+        req.add_header("Authorization", f"Token {server.SERVICE_API_KEY}")
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            self.fail("service key authorized a normal UI endpoint")
+        except urllib.error.HTTPError as error:
+            self.assertEqual(error.code, 401)
+
+    def test_service_import_limiter_counts_invalid_keys_and_starts_cooldown(self):
         data = json.dumps([{"data": {"raw_text": "Hello"}}]).encode()
+        for _ in range(2):
+            req = urllib.request.Request(
+                self.base + "/api/projects/1/import", data=data, method="POST",
+            )
+            req.add_header("Content-Type", "application/json")
+            req.add_header("Authorization", "Token wrong")
+            try:
+                urllib.request.urlopen(req, timeout=5)
+                self.fail("invalid service key was accepted")
+            except urllib.error.HTTPError as error:
+                self.assertEqual(error.code, 401)
+
         req = urllib.request.Request(
             self.base + "/api/projects/1/import", data=data, method="POST",
         )
@@ -385,9 +452,10 @@ class AuthServerTest(unittest.TestCase):
         req.add_header("Authorization", f"Token {server.SERVICE_API_KEY}")
         try:
             urllib.request.urlopen(req, timeout=5)
-            self.fail("public import was accepted")
+            self.fail("request during cooldown was accepted")
         except urllib.error.HTTPError as error:
-            self.assertEqual(error.code, 401)
+            self.assertEqual(error.code, 429)
+            self.assertEqual(error.headers.get("Retry-After"), "60")
 
     def test_auth_routes_require_json_content_type(self):
         data = b"username=alice&password=correct-horse-battery"
