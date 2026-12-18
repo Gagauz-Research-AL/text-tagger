@@ -31,7 +31,7 @@ def _load_dotenv():
 
 _load_dotenv()
 
-DEFAULT_DB = Path(os.environ.get("AUTH_DB", "/app/auth.sqlite3"))
+DEFAULT_DB = Path(os.environ.get("AUTH_DB", "/tmp/auth.sqlite3"))
 
 
 def _prompt_secret(label: str, confirm: bool = False) -> str:

@@ -1,12 +1,37 @@
+@echo off
+setlocal EnableExtensions DisableDelayedExpansion
+
+cd /d "%~dp0"
+
+if not exist "release.pre_run.bat" (
+  echo Missing release.pre_run.bat
+  exit /b 1
+)
+call "release.pre_run.bat"
+if errorlevel 1 exit /b 1
+
+for %%V in (DOCKERHUB_IMAGE GCP_PROJECT GAR_REGION GAR_REPOSITORY IMAGE_NAME VERSION) do (
+  if not defined %%V (
+    echo Missing required variable: %%V
+    exit /b 1
+  )
+)
+
 docker build -t text-tagger:latest .
+if errorlevel 1 exit /b 1
 
-docker image tag text-tagger:latest mypersonaldockeracc/gagauz-volunteer-research-gagauz-text-tagger:0.1-alpha
+docker image tag text-tagger:latest "%DOCKERHUB_IMAGE%:%VERSION%"
+if errorlevel 1 exit /b 1
 
-# docker push mypersonaldockeracc/gagauz-volunteer-research-gagauz-text-tagger:0.1-alpha
+REM docker push "%DOCKERHUB_IMAGE%:%VERSION%"
 
-docker tag mypersonaldockeracc/gagauz-volunteer-research-gagauz-text-tagger:0.1-alpha europe-central2-docker.pkg.dev/neon-feat-452515-c2/main-repository/gagauz-volunteer-research-gagauz-text-tagger:0.1-alpha
+docker tag text-tagger:latest "%GAR_REGION%-docker.pkg.dev/%GCP_PROJECT%/%GAR_REPOSITORY%/%IMAGE_NAME%:%VERSION%"
+if errorlevel 1 exit /b 1
 
-gcloud auth configure-docker europe-central2-docker.pkg.dev
+gcloud auth configure-docker "%GAR_REGION%-docker.pkg.dev"
+if errorlevel 1 exit /b 1
 
-docker push europe-central2-docker.pkg.dev/neon-feat-452515-c2/main-repository/gagauz-volunteer-research-gagauz-text-tagger:0.1-alpha
+docker push "%GAR_REGION%-docker.pkg.dev/%GCP_PROJECT%/%GAR_REPOSITORY%/%IMAGE_NAME%:%VERSION%"
+if errorlevel 1 exit /b 1
 
+endlocal

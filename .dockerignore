@@ -3,6 +3,8 @@
 .env
 .env.*
 !.env.template
+release.bat
+release.pre_run.bat
 __pycache__/
 *.pyc
 *.sqlite3
